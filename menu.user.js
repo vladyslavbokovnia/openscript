@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         menu
 // @namespace    https://github.com/vladyslavbokovnia/openscript
-// @version      1.12.0
+// @version      1.12.1
 // @description  Озвучка страницы (тап по тексту, ссылке или кнопке — старт, тап во время озвучки — стоп, перемотка свайпами влево/вправо, подсветка, плавная прокрутка), управление геймпадом и медиа-кнопками, чтение поля ввода (геймпад / телефон вертикально) и круговое меню на долгое нажатие по ссылке или кнопке, открывающей страницу: открыть в этой же вкладке или в новой (в том числе в выбранном профиле); тёмная тема включается сама на светлых сайтах (в браузере универсального приложения); перевод страницы на русский, если она не на русском; видео не запускается само (автозапуск, видео-анимации, YouTube) и не грузится, пока вы не нажали на плеер
 // @license      MIT
 // @match        *://*/*
@@ -690,6 +690,11 @@
   // и фраза, поставленная сразу после cancel(), может сама получить чужое «закончилось»
   const RESPEAK_MS = 120;
 
+  // После перемотки движок начинает говорить не сразу (остановка прошлой фразы и запуск голоса). Пока речь не пошла,
+  // место чтения стоит на начале фразы, иначе прокрутка убегает вперёд звука. Если движок не присылает onstart,
+  // считаем, что речь пошла через столько мс
+  const START_LAG = 400;
+
   function speakFrom(idx) {
     if (!('speechSynthesis' in window) || !S.doc) return;
     const ci = chunkAt(idx);
@@ -721,7 +726,7 @@
     const adopt = at => {
       if (adopted || my !== S.gen) return;
       adopted = true;
-      S.ci = ci; S.cs = s; S.ce = c.e; S.t0 = at;
+      S.ci = ci; S.cs = s; S.ce = c.e; S.t0 = natural ? at : at + START_LAG;
       S.lastIdx = s; S.boundaryAt = 0; S.pendIdx = -1;
       mediaPosition();
       try { S.sp = scrollParentOf(pos(s).node.parentElement); } catch (e) { S.sp = null; }
@@ -1087,13 +1092,17 @@
   function jumpChunk(ci) {
     if (ci >= S.chunks.length) { stopReading(); return; }
     ci = Math.max(0, ci);
-    S.ci = ci; S.t0 = performance.now(); S.noScrollUntil = 0;   // сразу, чтобы быстрые повторные нажатия считались от нового места
+    const c = S.chunks[ci];
+    // сразу переносим «текущее место» на новую фразу целиком (номер, границы, таймер), чтобы быстрые повторные нажатия
+    // считались от нового места, а до начала речи прокрутка не считала по старой фразе
+    S.ci = ci; S.cs = c.s; S.ce = c.e; S.lastIdx = c.s; S.boundaryAt = 0;
+    S.t0 = performance.now() + START_LAG; S.noScrollUntil = 0;
     buzz(15);
-    speakFrom(S.chunks[ci].s);
+    speakFrom(c.s);
   }
 
   // Шаг по предложениям. Длинное предложение, разбитое на части по 220 символов, для перемотки остаётся одним.
-  // «Назад»: из середины предложения (или через 2,5 с после его начала) — в начало текущего, иначе в начало предыдущего
+  // «Назад» всегда ведёт в начало предыдущего предложения (а не в начало текущего)
   function skipSentence(d) {
     if (S.state === 'idle' || !S.chunks.length) return;
     if (d > 0) {
@@ -1102,9 +1111,7 @@
       jumpChunk(j);
       return;
     }
-    const cur = sentStart(S.ci);
-    if (cur !== S.ci || (S.state === 'playing' && performance.now() - S.t0 > 2500)) jumpChunk(cur);
-    else jumpChunk(sentStart(Math.max(0, S.ci - 1)));
+    jumpChunk(sentStart(Math.max(0, sentStart(S.ci) - 1)));
   }
 
   function paraStart(i) {
