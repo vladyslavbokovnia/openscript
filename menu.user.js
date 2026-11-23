@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         menu
 // @namespace    https://github.com/vladyslavbokovnia/openscript
-// @version      1.12.1
+// @version      1.12.2
 // @description  Озвучка страницы (тап по тексту, ссылке или кнопке — старт, тап во время озвучки — стоп, перемотка свайпами влево/вправо, подсветка, плавная прокрутка), управление геймпадом и медиа-кнопками, чтение поля ввода (геймпад / телефон вертикально) и круговое меню на долгое нажатие по ссылке или кнопке, открывающей страницу: открыть в этой же вкладке или в новой (в том числе в выбранном профиле); тёмная тема включается сама на светлых сайтах (в браузере универсального приложения); перевод страницы на русский, если она не на русском; видео не запускается само (автозапуск, видео-анимации, YouTube) и не грузится, пока вы не нажали на плеер
 // @license      MIT
 // @match        *://*/*
@@ -986,7 +986,10 @@
     const t = e.touches[0];
     if (t.clientX < SWIPE_EDGE || t.clientX > innerWidth - SWIPE_EDGE) return;
     const el = (e.composedPath && e.composedPath()[0]) || e.target;
-    if (inEditable(el) || typingNow() || hScrollable(el)) return;
+    // пока читается поле ввода, оно в фокусе и клавиатура открыта: свайпы при этом работают, в том числе по самому полю
+    const reading = !!(S.doc && S.doc.field);
+    if (!reading && (inEditable(el) || typingNow())) return;
+    if (!(reading && inEditable(el)) && hScrollable(el)) return;
     sw = { x: t.clientX, y: t.clientY, t: performance.now() };
   }, { passive: true, capture: true });
 
