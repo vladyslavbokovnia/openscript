@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         menu
 // @namespace    https://github.com/vladyslavbokovnia/openscript
-// @version      1.12.2
+// @version      1.12.3
 // @description  Озвучка страницы (тап по тексту, ссылке или кнопке — старт, тап во время озвучки — стоп, перемотка свайпами влево/вправо, подсветка, плавная прокрутка), управление геймпадом и медиа-кнопками, чтение поля ввода (геймпад / телефон вертикально) и круговое меню на долгое нажатие по ссылке или кнопке, открывающей страницу: открыть в этой же вкладке или в новой (в том числе в выбранном профиле); тёмная тема включается сама на светлых сайтах (в браузере универсального приложения); перевод страницы на русский, если она не на русском; видео не запускается само (автозапуск, видео-анимации, YouTube) и не грузится, пока вы не нажали на плеер
 // @license      MIT
 // @match        *://*/*
@@ -362,7 +362,8 @@
   function ensureHost() {
     if (host) return;
     host = document.createElement('div');
-    host.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;';
+    host.style.cssText = 'position:fixed;left:0;top:0;right:auto;bottom:auto;width:0;height:0;margin:0;padding:0;border:0;overflow:visible;background:none;z-index:2147483647;';
+    host.setAttribute('popover', 'manual');   // верхний слой браузера: выше любого окна сайта
     root = host.attachShadow({ mode: 'closed' });
     root.innerHTML = `
       <style>
@@ -389,6 +390,32 @@
       <div class="toast"></div>`;
     wrap = root.querySelector('.wrap');
     (document.documentElement || document).appendChild(host);
+  }
+
+  // Ближайший модальный <dialog> или открытый popover, в котором лежит el (с учётом shadow DOM)
+  function topLayerOf(el) {
+    let n = el;
+    while (n) {
+      for (const sel of ['dialog:modal', '[popover]:popover-open']) {
+        try { const c = n.closest && n.closest(sel); if (c) return c; } catch (e) {}
+      }
+      const r = n.getRootNode && n.getRootNode();
+      n = r && r.host ? r.host : null;
+    }
+    return null;
+  }
+
+  // Поднимает меню над всем: в верхний слой, а при модальном диалоге кладёт внутрь него
+  function raise(ref) {
+    ensureHost();
+    const box = topLayerOf(ref) || document.documentElement;
+    try { if (host.matches(':popover-open')) host.hidePopover(); } catch (e) {}
+    box.appendChild(host);
+    try { if (typeof host.showPopover === 'function') host.showPopover(); } catch (e) {}
+    // если у контейнера есть transform, fixed считается от него, а не от экрана — компенсируем
+    host.style.left = host.style.top = '0px';
+    const r = host.getBoundingClientRect();
+    if (r.left || r.top) { host.style.left = -r.left + 'px'; host.style.top = -r.top + 'px'; }
   }
 
   // Меню показывается на ссылках и кнопках: вне них остаётся родное меню браузера
@@ -435,8 +462,7 @@
   }
 
   function open(x, y, items) {
-    ensureHost();
-    if (!host.isConnected) document.documentElement.appendChild(host);
+    raise(linkEl);
 
     const m = RADIUS + BTN / 2 + 10;
     cx = x; cy = y;
@@ -1009,7 +1035,7 @@
   let toastEl = null, toastTimer = 0;
   function toast(msg, ms) {
     try {
-      ensureHost();
+      raise();
       toastEl = toastEl || root.querySelector('.toast');
       toastEl.textContent = msg;
       toastEl.classList.add('on');
