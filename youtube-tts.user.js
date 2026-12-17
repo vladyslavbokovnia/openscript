@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name 📢 YouTube TTS
 // @namespace http://tampermonkey.net/
-// @version 12.3
+// @version 12.6
 // @description Листает ленту YouTube по роликам, озвучивает название и дату; переводит названия на русский; управление с геймпада и медиакнопок
 // @author Vlad
 // @match https://m.youtube.com/*
@@ -611,12 +611,78 @@
     setTimeout(() => el.remove(), duration);
   }
 
+  // ── Значки (SVG собирается через DOM: innerHTML на YouTube запрещён Trusted Types) ──
+  const ICONS = {
+    download: 'M12 3v12M7 10l5 5 5-5M4 20h16',
+    translate: 'M3 5h10M8 3v2M11 5c-1 5-4 8-8 10M5 9c1.5 3 4 5 7 6M12 21l4.5-10L21 21M13.7 18h5.6',
+    newtab: 'M14 4h6v6M20 4l-9 9M18 14v5H5V6h5',
+    subs: 'M3 5h18v14H3zM6 11h5M13 11h5M6 15h8M16 15h2',
+    headphones: 'M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H4zM17 14h3v6h-3z',
+    broom: 'M20 3l-7 8M10 9l6 5-4 7-8-6zM8 16l-2 2M11 18l-1 2',
+    bubble: 'M4 4h16v12H10l-5 4v-4H4zM8 10h.01M12 10h.01M16 10h.01',
+    wave: 'M3 10v4M7 6v12M11 3v18M15 8v8M19 5v14',
+    chip: 'M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4',
+    video: 'M3 6h12v12H3zM15 10l6-4v12l-6-4z',
+    share: 'M12 15V3M8 7l4-4 4 4M5 11v10h14V11',
+    play: 'M7 4l13 8-13 8z',
+    pause: 'M8 5v14M16 5v14',
+    screen: 'M3 5h18v12H3zM8 21h8M10 8l5 3-5 3z',
+    archive: 'M3 4h18v4H3zM5 8v12h14V8M12 10v7M9 14l3 3 3-3',
+    plane: 'M21 3L3 11l7 3 3 7zM10 14l11-11',
+    app: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+    folder: 'M3 5h6l2 3h10v11H3z',
+    speaker: 'M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12',
+    megaphone: 'M3 10v4h4l10 5V5L7 10zM7 14l1 6h3l-1-5M20 9v6',
+    gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2',
+    back: 'M15 4l-8 8 8 8',
+    phone: 'M7 2h10v20H7zM11 18h2',
+    pencil: 'M4 20l1-5L16 4l4 4L9 19zM14 6l4 4',
+    ban: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM6 6l12 12',
+    reset: 'M4 12a8 8 0 1 0 3-6M4 4v5h5',
+    check: 'M4 13l5 5L20 6',
+    steps: 'M4 6h.01M9 6h11M4 12h.01M9 12h11M4 18h.01M9 18h11',
+    more: 'M5 12h.01M12 12h.01M19 12h.01',
+  };
+  function setIcon(b, name, size) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg'), path = document.createElementNS(NS, 'path');
+    for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor',
+      'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(k, v);
+    path.setAttribute('d', ICONS[name] || ICONS.app);
+    svg.style.pointerEvents = 'none';
+    svg.append(path);
+    b.textContent = '';
+    b.append(svg);
+  }
+
+  // Двойное нажатие — всплывающее название и озвучка; одиночное выполняется через 0,3 с
+  let nameTip = null, nameTimer = null;
+  function showName(b, name) {
+    clearTimeout(nameTimer); nameTip && nameTip.remove();
+    const r = b.getBoundingClientRect();
+    nameTip = Object.assign(document.createElement('div'), { textContent: name });
+    Object.assign(nameTip.style, {
+      position: 'fixed', left: Math.max(90, Math.min(innerWidth - 90, r.left + r.width / 2)) + 'px',
+      bottom: (innerHeight - r.top + 8) + 'px', transform: 'translateX(-50%)', zIndex: '2147483647',
+      background: '#000', color: '#fff', padding: '7px 12px', borderRadius: '12px', fontSize: '14px',
+      width: 'max-content', maxWidth: '170px', textAlign: 'center', pointerEvents: 'none',
+    });
+    document.body.appendChild(nameTip);
+    nameTimer = setTimeout(() => { nameTip.remove(); nameTip = null; }, 2500);
+    sayHint(name);
+  }
+  function bindTaps(b, getName, onTap) {
+    let t = null;
+    b.addEventListener('click', () => {
+      if (t) { clearTimeout(t); t = null; showName(b, getName()); return; }
+      t = setTimeout(() => { t = null; if (b.isConnected) onTap(); }, 300);
+    });
+    b.setAttribute('aria-label', getName());
+  }
+
   function updatePlayBtn(state) {
     if (!playBtn) return;
-    if (state === 'off')           { playBtn.textContent = '📢'; playBtn.style.fontSize = '28px'; }
-    else if (state === 'speaking') { playBtn.textContent = '🔊'; playBtn.style.fontSize = '30px'; }
-    else if (state === 'paused')   { playBtn.textContent = '⏸️'; playBtn.style.fontSize = '28px'; }
-    else                           { playBtn.textContent = '🗣️'; playBtn.style.fontSize = '30px'; }
+    setIcon(playBtn, state === 'off' ? 'megaphone' : state === 'speaking' ? 'speaker' : state === 'paused' ? 'pause' : 'play', 28);
   }
 
   function btnBase(styles) {
@@ -641,7 +707,7 @@
   function createUI() {
     playBtn = btnBase({ bottom: '14px', left: '50%', transform: 'translateX(-50%)', width: '60px', height: '60px', borderRadius: '50%', fontSize: '28px' });
     updatePlayBtn('off');
-    playBtn.addEventListener('click', toggle);
+    bindTaps(playBtn, () => 'Озвучка ленты', toggle);
     document.body.appendChild(playBtn);
 
     function makeNavBtn(side, label) {
@@ -962,19 +1028,19 @@
   }
   // Значки приложений для слотов: имя (для озвучки), глиф и цвета кружка
   const APPS = [
-    { pkg: 'com.snaptube.premium',       n: 'Snaptube', g: '⬇',  c: ['#29b6f6', '#1565c0'] },
-    { pkg: 'org.schabi.newpipe',         n: 'NewPipe',  g: '▶',  c: ['#ef5350', '#b71c1c'] },
-    { pkg: 'com.google.android.youtube', n: 'YouTube',  g: '📺', c: ['#ff5252', '#c62828'] },
-    { pkg: 'com.deniscerri.ytdl',        n: 'YTDLnis',  g: '⤓',  c: ['#66bb6a', '#2e7d32'] },
-    { pkg: 'com.junkfood.seal',          n: 'Seal',     g: '🦭', c: ['#4dd0e1', '#00838f'] },
-    { pkg: 'org.telegram.messenger',     n: 'Телеграм', g: '✈',  c: ['#4fc3f7', '#0277bd'] },
+    { pkg: 'com.snaptube.premium',       n: 'Snaptube', g: 'download', c: ['#29b6f6', '#1565c0'] },
+    { pkg: 'org.schabi.newpipe',         n: 'NewPipe',  g: 'play', c: ['#ef5350', '#b71c1c'] },
+    { pkg: 'com.google.android.youtube', n: 'YouTube',  g: 'screen', c: ['#ff5252', '#c62828'] },
+    { pkg: 'com.deniscerri.ytdl',        n: 'YTDLnis',  g: 'archive', c: ['#66bb6a', '#2e7d32'] },
+    { pkg: 'com.junkfood.seal',          n: 'Seal',     g: 'app', c: ['#4dd0e1', '#00838f'] },
+    { pkg: 'org.telegram.messenger',     n: 'Телеграм', g: 'plane', c: ['#4fc3f7', '#0277bd'] },
   ];
   // Названия приложений, выбранных из полного списка телефона: пакет -> название (для озвучки и значка)
   const getLabels = () => { try { return JSON.parse(GM_getValue('appLabels', '{}')) || {}; } catch { return {}; } };
   const setLabel = (pkg, n) => { try { const m = getLabels(); m[pkg] = n; GM_setValue('appLabels', JSON.stringify(m)); } catch {} };
   const appInfo = pkg => APPS.find(a => a.pkg === pkg) || (() => {
     const n = getLabels()[pkg] || pkg.split('.').pop() || pkg;
-    return { pkg, n, g: n.charAt(0).toUpperCase(), c: ['#9575cd', '#4527a0'] };
+    return { pkg, n, g: 'app', c: [`hsl(${[...pkg].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) % 360, 0)} 55% 50%)`, '#311b92'] };
   })();
   // Полный список приложений телефона, которым можно отправить текст, даёт браузер универсального приложения
   // (GM_openInTab.apps, нужен @grant GM_openInTab); в других менеджерах скриптов его нет, тогда кнопки 📱 не будет.
@@ -991,14 +1057,14 @@
   const setSlot = (k, v) => { try { GM_setValue(k, v); } catch {} };
 
   // Круглая кнопка-значок; onHold — необязательное удержание (0,55 с)
-  function mkCircle(glyph, colors, onTap, onHold, dashed) {
+  function mkCircle(icon, colors, name, onTap, onHold, dashed) {
     const b = document.createElement('button');
-    b.textContent = glyph;
+    setIcon(b, icon, 26);
     Object.assign(b.style, {
       width: '54px', height: '54px', borderRadius: '50%', padding: '0', fontSize: '24px', lineHeight: '1',
       display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff',
       border: dashed ? '2px dashed rgba(255,255,255,0.65)' : '1.5px solid rgba(255,255,255,0.45)',
-      background: colors ? `linear-gradient(145deg, ${colors[0]}d9, ${colors[1]}d9)` : 'rgba(0,0,0,0.3)',
+      background: colors ? `linear-gradient(145deg, ${colors[0]}, ${colors[1]})` : 'rgba(0,0,0,0.3)',
       boxShadow: '0 4px 14px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.35)',
       backdropFilter: 'blur(4px)', webkitBackdropFilter: 'blur(4px)',
       textShadow: '0 1px 3px rgba(0,0,0,0.6)', touchAction: 'manipulation',
@@ -1014,15 +1080,44 @@
       ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => b.addEventListener(ev, cancel));
     }
     b.addEventListener('contextmenu', e => e.preventDefault());
-    b.addEventListener('click', e => { e.stopPropagation(); if (held) { held = false; return; } onTap(); });
+    b.addEventListener('click', e => {
+      e.stopPropagation();
+      if (held || dragMoved) { held = false; e.stopImmediatePropagation(); }
+    });
+    bindTaps(b, () => name, onTap);
     return b;
   }
 
   // ── Раскладка меню: порядок, папки, скрытые кнопки ─────────────────────────
   // Хранится в menuLayout: { order: [id | { f: 'f123', items: [id…] }], hidden: [id кнопки или папки…] }.
   // Любая кнопка, которой нет в сохранённом виде (например, новая в обновлении), добавляется в конец.
-  const BTN_IDS = ['tab', 'sv', 'aud', 'clean', 'cu', 'cs', 'cg', 'vot', 'app1', 'app2', 'app3'];
+  const BTN_IDS = ['seq', 'tab', 'sv', 'aud', 'clean', 'cu', 'cs', 'cg', 'vot', 'app1', 'app2', 'app3'];
   const GRAY = ['#90a4ae', '#455a64'];
+  const DEFAULT_LAYOUT = { order: ['seq', 'tab', { f: 'ftr', items: ['sv', 'vot'] }, { f: 'fdl', items: ['aud', 'clean', 'cu', 'cs', 'cg'] }, 'app1', 'app2', 'app3'] };
+  const folderInfo = f => f === 'fdl' ? { n: 'Способ загрузки', g: 'download', c: ['#26a69a', '#00695c'] }
+    : f === 'ftr' ? { n: 'Перевод', g: 'translate', c: ['#ab47bc', '#4a148c'] }
+    : { n: 'Папка', g: 'folder', c: ['#78909c', '#37474f'] };
+  // Последовательность: перевод → загрузка → очистка «эээ». Голосовой перевод при загрузке выбирает сам модуль.
+  const SEQ = [
+    { k: 'tr', title: '1. Перевод', opts: [
+      { v: '', n: 'Без субтитров', g: 'ban' }, { v: 'sv', n: 'Русские субтитры', g: 'subs' }] },
+    { k: 'dl', title: '2. Загрузка', opts: [
+      { v: '', n: 'Не скачивать', g: 'ban' }, { v: 'aud', n: 'Аудио на русском', g: 'headphones' }, { v: 'vot', n: 'Видео с переводом', g: 'video' }] },
+    { k: 'ch', title: '3. Сервисы озвучки по порядку (аудио; пусто = авто)', multi: true, opts: [
+      { v: 'o', n: 'Русская дорожка YouTube', g: 'headphones' }, { v: 'v', n: 'Перевод Яндекса', g: 'translate' }, { v: 'd', n: 'Дубляж YouTube', g: 'speaker' }] },
+    { k: 'cl', title: '4. Очистка «эээ» (только дорожка YouTube)', opts: [
+      { v: '', n: 'Как в настройках модуля', g: 'gear' }, { v: 'off', n: 'Без очистки', g: 'ban' }, { v: 'on', n: 'Вырезать обязательно', g: 'broom' },
+      { v: '0', n: 'Движок Uhm', g: 'bubble' }, { v: '1', n: 'Движок Steady', g: 'wave' }, { v: '2', n: 'Движок GigaAM', g: 'chip' }] },
+  ];
+  const loadSeq = () => { try { return JSON.parse(GM_getValue('seq', '')) || null; } catch { return null; } };
+  const saveSeq = q => { try { GM_setValue('seq', JSON.stringify(q)); } catch {} };
+  const seqOff = (k, q) => (k === 'ch' && q.dl !== 'aud') || (k === 'cl' && (q.dl !== 'aud' || (!!q.ch && !q.ch.includes('o'))));
+  const seqText = q => SEQ.filter(r => !seqOff(r.k, q)).map(r => {
+    const find = v => r.opts.find(o => o.v === v);
+    if (r.multi) return [...(q[r.k] || '')].map(v => find(v).n).join(', если не вышло: ') || 'Сервис выбирает модуль';
+    return (find(q[r.k]) || r.opts[0]).n;
+  }).join('; ');
+
   function fixLayout(L) {
     const seen = new Set(), order = [];
     const take = id => { if (BTN_IDS.includes(id) && !seen.has(id)) { seen.add(id); return true; } return false; };
@@ -1041,10 +1136,10 @@
   }
   function loadLayout() {
     let L = null;
-    try { L = JSON.parse(GM_getValue('menuLayout', '')); } catch {}
-    return fixLayout(L);
+    try { L = JSON.parse(GM_getValue('menuLayout2', '')); } catch {}
+    return fixLayout(L || DEFAULT_LAYOUT);
   }
-  function saveLayout(L) { try { GM_setValue('menuLayout', JSON.stringify(L)); } catch {} }
+  function saveLayout(L) { try { GM_setValue('menuLayout2', JSON.stringify(L)); } catch {} }
 
   // Короткая озвучка пояснений. Если идёт озвучка ленты, она ставится на паузу (иначе после обрыва пошла бы дальше).
   function sayHint(text) {
@@ -1086,41 +1181,99 @@
     // n — короткое название (для общего обзора 🔊), info — полное пояснение (удержание кнопки)
     const def = id => {
       switch (id) {
+        case 'seq': {
+          const q = loadSeq();
+          return { n: q ? 'По порядку: ' + seqText(q) : 'Настроить последовательность', info: 'Выполнить выбранную последовательность. Удержание: изменить её',
+            g: 'steps', c: ['#ffd54f', '#ff8f00'], tap: () => q ? runSeq(q) : renderSeq(), hold: () => renderSeq() };
+        }
         case 'tab':
-          return { n: 'Новая вкладка', info: 'Открыть видео в новой вкладке и перейти в неё', g: '↗', c: GRAY,
+          return { n: 'Новая вкладка', info: 'Открыть видео в новой вкладке и перейти в неё', g: 'newtab', c: GRAY,
             tap: run(() => openTab(tabUrl, true)) };
         case 'sv':
-          return { n: 'Русские субтитры', info: 'Открыть в фоне вкладку с русскими субтитрами этого видео', g: '📝', c: ['#ba68c8', '#6a1b9a'],
+          return { n: 'Русские субтитры', info: 'Открыть в фоне вкладку с русскими субтитрами этого видео', g: 'subs', c: ['#ba68c8', '#6a1b9a'],
             tap: run(() => openTab(svUrl, false)) };
         case 'aud':
-          return { n: 'Скачать аудио', info: 'Скачать русскую аудиодорожку. Вырезать ли эээ, решает настройка модуля', g: '🎧', c: ['#4db6ac', '#00695c'],
+          return { n: 'Скачать аудио', info: 'Скачать русскую аудиодорожку. Вырезать ли эээ, решает настройка модуля', g: 'headphones', c: ['#4db6ac', '#00695c'],
             tap: run(() => launchIntent(audioIntent(url, title))) };
         case 'clean':
-          return { n: 'Скачать аудио без эээ', info: 'Скачать русскую аудиодорожку и обязательно вырезать эээ', g: '🧹', c: ['#aed581', '#558b2f'],
+          return { n: 'Скачать аудио без эээ', info: 'Скачать русскую аудиодорожку и обязательно вырезать эээ', g: 'broom', c: ['#aed581', '#558b2f'],
             tap: run(() => launchIntent(cleanIntent(url, title))) };
         case 'cu':
-          return { n: 'Аудио без эээ, Uhm', info: 'Скачать аудио и вырезать эээ движком Uhm: модель на английском', g: '🧹U', c: ['#aed581', '#33691e'],
+          return { n: 'Аудио без эээ, Uhm', info: 'Скачать аудио и вырезать эээ движком Uhm: модель на английском', g: 'bubble', c: ['#aed581', '#33691e'],
             tap: run(() => launchIntent(engineIntent(url, title, 0))) };
         case 'cs':
-          return { n: 'Аудио без эээ, Steady', info: 'Скачать аудио и вырезать эээ движком Steady: ищет долгие ровные гласные, без модели', g: '🧹S', c: ['#81c784', '#1b5e20'],
+          return { n: 'Аудио без эээ, Steady', info: 'Скачать аудио и вырезать эээ движком Steady: ищет долгие ровные гласные, без модели', g: 'wave', c: ['#81c784', '#1b5e20'],
             tap: run(() => launchIntent(engineIntent(url, title, 1))) };
         case 'cg':
-          return { n: 'Аудио без эээ, GigaAM', info: 'Скачать аудио и вырезать эээ движком GigaAM: русское распознавание речи, тяжёлая модель', g: '🧹G', c: ['#4db6ac', '#004d40'],
+          return { n: 'Аудио без эээ, GigaAM', info: 'Скачать аудио и вырезать эээ движком GigaAM: русское распознавание речи, тяжёлая модель', g: 'chip', c: ['#4db6ac', '#004d40'],
             tap: run(() => launchIntent(engineIntent(url, title, 2))) };
         case 'vot':
-          return { n: 'Видео с переводом', info: 'Скачать видео с русским переводом Яндекса вместо оригинального звука. Файл сохранится в отдельной папке Видео', g: '🎬', c: ['#7986cb', '#283593'],
+          return { n: 'Видео с переводом', info: 'Скачать видео с русским переводом Яндекса вместо оригинального звука. Файл сохранится в отдельной папке Видео', g: 'video', c: ['#7986cb', '#283593'],
             tap: run(() => launchIntent(votIntent(url, title))) };
         default: {   // app1..app3: три одинаковые кнопки приложений
           const k = 'slotApp' + id.slice(3), pkg = getSlot(k);
           if (!pkg) return { n: 'Поделиться', info: 'Поделиться через системное меню. Удержание: выбрать приложение для этой кнопки',
-            g: '📤', c: ['#ffb74d', '#e65100'], tap: run(() => send()), hold: () => renderPicker(k) };
+            g: 'share', c: ['#ffb74d', '#e65100'], tap: run(() => send()), hold: () => renderPicker(k) };
           const a = appInfo(pkg);
           return { n: 'Отправить в ' + a.n, info: 'Отправить ссылку в ' + a.n + '. Удержание: выбрать другое приложение',
             g: a.g, c: a.c, tap: run(() => send(pkg)), hold: () => renderPicker(k) };
         }
       }
     };
-    const circle = id => { const d = def(id); return mkCircle(d.g, d.c, d.tap, d.hold || (() => sayHint(d.info))); };
+    function runSeq(q) {
+      closePop();
+      if (q.tr === 'sv') openTab(svUrl, false);
+      if (!q.dl) return;
+      // «Без очистки» понимает только режим со своим порядком, поэтому пустой порядок заменяется обычным
+      const chain = q.ch || (q.cl === 'off' ? 'ovd' : '');
+      let u = q.dl === 'vot' ? votIntent(url, title) : q.cl === 'on' ? cleanIntent(url, title)
+        : q.cl === 'off' ? engineIntent(url, title, -2) : q.cl ? engineIntent(url, title, +q.cl) : audioIntent(url, title);
+      if (q.dl === 'aud' && chain) u = u.replace(/;end$/, ';S.chain=' + chain + ';end');
+      setTimeout(() => launchIntent(u), q.tr ? 500 : 0);   // сначала вкладка субтитров, потом переход в приложение
+    }
+    function renderSeq() {
+      stopTimer(); view = 'seq';
+      pop.textContent = '';
+      const q = Object.assign({ tr: '', dl: 'aud', ch: '', cl: '' }, loadSeq());
+      const box = document.createElement('div');
+      Object.assign(box.style, { width: '100%', display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'center',
+        background: 'rgba(20,20,20,0.93)', borderRadius: '20px', padding: '12px', boxSizing: 'border-box', color: '#fff' });
+      SEQ.forEach(r => {
+        const off = seqOff(r.k, q);
+        const head = Object.assign(document.createElement('div'), { textContent: r.title });
+        const row = document.createElement('div');
+        Object.assign(head.style, { fontSize: '13px', opacity: off ? '0.4' : '1' });
+        Object.assign(row.style, { display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap', opacity: off ? '0.35' : '1' });
+        r.opts.forEach(o => {
+          const at = r.multi ? (q[r.k] || '').indexOf(o.v) : -1, on = r.multi ? at >= 0 : q[r.k] === o.v;
+          const b = mkCircle(o.g, on ? ['#43a047', '#1b5e20'] : GRAY, o.n, () => {
+            q[r.k] = !r.multi ? o.v : on ? q[r.k].replace(o.v, '') : (q[r.k] || '') + o.v;   // порядок нажатий = порядок сервисов
+            saveSeq(q); renderSeq();
+          });
+          if (r.multi && on) {
+            const num = Object.assign(document.createElement('span'), { textContent: String(at + 1) });
+            Object.assign(num.style, { position: 'absolute', top: '-6px', right: '-6px', background: '#fff', color: '#000',
+              borderRadius: '50%', width: '18px', height: '18px', fontSize: '12px', lineHeight: '18px' });
+            b.style.position = 'relative'; b.append(num);
+          }
+          Object.assign(b.style, { width: '46px', height: '46px', border: on ? '3px solid #fff' : '1.5px solid #888' });
+          b.setAttribute('aria-pressed', String(on));
+          row.append(b);
+        });
+        box.append(head, row);
+      });
+      const sum = Object.assign(document.createElement('div'), { textContent: seqText(q) });
+      Object.assign(sum.style, { fontSize: '13px', textAlign: 'center' });
+      const foot = document.createElement('div');
+      Object.assign(foot.style, { display: 'flex', gap: '24px' });
+      foot.append(
+        mkCircle('back', GRAY, 'Назад', () => { saveSeq(q); view = ''; renderMain(); }),
+        mkCircle('play', ['#ffd54f', '#ff8f00'], 'Выполнить', () => { saveSeq(q); runSeq(q); }));
+      box.append(sum, foot);
+      pop.append(box);
+    }
+
+    const circle = id => { const d = def(id); return mkCircle(d.g, d.c, d.n, d.tap, d.hold || (() => sayHint(d.info))); };
     const small = b => { Object.assign(b.style, { width: '42px', height: '42px', fontSize: '18px' }); return b; };
 
     // Общий обзор вслух: кнопки по порядку, только видимые
@@ -1128,7 +1281,7 @@
       const vis = id => !L.hidden.includes(id), parts = [];
       for (const e of L.order) {
         if (typeof e === 'string') { if (vis(e)) parts.push(def(e).n); }
-        else if (vis(e.f)) { const ch = e.items.filter(vis).map(i => def(i).n); if (ch.length) parts.push('Папка: ' + ch.join(', ')); }
+        else if (vis(e.f)) { const ch = e.items.filter(vis).map(i => def(i).n); if (ch.length) parts.push(folderInfo(e.f).n + ': ' + ch.join(', ')); }
       }
       return 'Кнопки по порядку. ' + parts.join('. ') + '. Удержание кнопки: подробнее.';
     };
@@ -1143,14 +1296,14 @@
       pop.textContent = '';
       const back = () => { view = ''; renderMain(); };
       const choose = pkg => chooseApp(k, pkg);
-      pop.append(small(mkCircle('‹', GRAY, back)));
-      APPS.forEach(a => pop.append(mkCircle(a.g, a.c, () => choose(a.pkg))));
-      if (installedApps()) pop.append(mkCircle('📱', ['#42a5f5', '#0d47a1'], () => renderAllApps(k)));
-      pop.append(mkCircle('✎', ['#b0bec5', '#37474f'], () => {
+      pop.append(small(mkCircle('back', GRAY, 'Назад', back)));
+      APPS.forEach(a => pop.append(mkCircle(a.g, a.c, a.n, () => choose(a.pkg))));
+      if (installedApps()) pop.append(mkCircle('phone', ['#42a5f5', '#0d47a1'], 'Все приложения телефона', () => renderAllApps(k)));
+      pop.append(mkCircle('pencil', ['#b0bec5', '#37474f'], 'Ввести имя пакета', () => {
         const v = (prompt('Имя пакета приложения, например com.snaptube.premium', getSlot(k)) || '').trim();
         if (/^[a-zA-Z]\w*(\.\w+)+$/.test(v)) choose(v); else if (v) showToast('Неверное имя пакета', 1800);
       }));
-      if (getSlot(k)) pop.append(mkCircle('🚫', ['#757575', '#212121'], () => { setSlot(k, ''); back(); }));
+      if (getSlot(k)) pop.append(mkCircle('ban', ['#757575', '#212121'], 'Очистить кнопку', () => { setSlot(k, ''); back(); }));
     }
 
     // Полный список приложений телефона с поиском; тап по строке привязывает приложение к кнопке
@@ -1158,7 +1311,7 @@
       stopTimer(); view = 'pick';
       pop.textContent = '';
       const list = installedApps() || [];
-      pop.append(small(mkCircle('‹', GRAY, () => renderPicker(k))));
+      pop.append(small(mkCircle('back', GRAY, 'Назад', () => renderPicker(k))));
       const box = document.createElement('div');
       Object.assign(box.style, { width: '100%', maxHeight: '55vh', display: 'flex', flexDirection: 'column', gap: '6px',
         background: 'rgba(20,20,20,0.9)', borderRadius: '16px', padding: '10px', boxSizing: 'border-box' });
@@ -1276,7 +1429,7 @@
       const dim = (b, id) => { if (L.hidden.includes(id)) { b.style.opacity = '0.35'; b.style.filter = 'grayscale(1)'; } };
       const ec = id => {
         const d = def(id);
-        const b = mkCircle(d.g, d.c, () => { if (!dragMoved) toggleHidden(id); });
+        const b = mkCircle(d.g, d.c, d.n, () => toggleHidden(id));
         b.dataset.id = id; dim(b, id); attachDrag(b, id);
         return b;
       };
@@ -1286,16 +1439,16 @@
         w.dataset.folder = e.f;
         Object.assign(w.style, { display: 'flex', alignItems: 'center', gap: '8px', padding: '6px 8px',
           border: '2px dashed rgba(255,255,255,0.7)', borderRadius: '40px', background: 'rgba(0,0,0,0.25)' });
-        const mini = mkCircle('📁', ['#78909c', '#37474f'], () => toggleHidden(e.f));
-        Object.assign(mini.style, { width: '36px', height: '36px', fontSize: '17px' });
+        const mini = mkCircle(folderInfo(e.f).g, folderInfo(e.f).c, folderInfo(e.f).n, () => toggleHidden(e.f));
+        Object.assign(mini.style, { width: '36px', height: '36px' });
         dim(mini, e.f);
         w.append(mini);
         e.items.forEach(i => w.append(ec(i)));
         pop.append(w);
       }
       pop.append(
-        small(mkCircle('↺', ['#757575', '#212121'], () => { saveLayout(null); renderMain(); })),
-        small(mkCircle('✓', ['#66bb6a', '#2e7d32'], () => { view = ''; renderMain(); }))
+        small(mkCircle('reset', ['#757575', '#212121'], 'Сбросить раскладку', () => { saveLayout(null); renderMain(); })),
+        small(mkCircle('check', ['#66bb6a', '#2e7d32'], 'Готово', () => { view = ''; renderMain(); }))
       );
     }
 
@@ -1307,7 +1460,7 @@
       const folder = view && L.order.find(e => typeof e !== 'string' && e.f === view);
       if (view && !folder) view = '';
       if (folder) {   // открытая папка: «назад» и её кнопки
-        pop.append(small(mkCircle('‹', GRAY, () => { view = ''; renderMain(); })));
+        pop.append(small(mkCircle('back', GRAY, 'Назад', () => { view = ''; renderMain(); })));
         folder.items.filter(vis).forEach(id => pop.append(circle(id)));
         return;
       }
@@ -1315,12 +1468,13 @@
         if (typeof e === 'string') { if (vis(e)) pop.append(circle(e)); continue; }
         const kids = e.items.filter(vis);
         if (!vis(e.f) || !kids.length) continue;
-        pop.append(mkCircle('📁', ['#78909c', '#37474f'], () => { view = e.f; renderMain(); },
-          () => sayHint('Папка: ' + kids.map(i => def(i).n).join(', '))));
+        const f = folderInfo(e.f);
+        pop.append(mkCircle(f.g, f.c, f.n, () => { view = e.f; renderMain(); },
+          () => sayHint(f.n + ': ' + kids.map(i => def(i).n).join(', '))));
       }
       pop.append(
-        small(mkCircle('🔊', GRAY, () => { stopTimer(); sayHint(overview(L)); })),
-        small(mkCircle('⚙', GRAY, () => { view = 'edit'; renderMain(); }))
+        small(mkCircle('speaker', GRAY, 'Что делают кнопки', () => { stopTimer(); sayHint(overview(L)); })),
+        small(mkCircle('gear', GRAY, 'Настроить кнопки', () => { view = 'edit'; renderMain(); }))
       );
     }
 
@@ -1381,10 +1535,9 @@
   function createWatchBtn() {
     // left: 56px — правее боковой кнопки «‹», когда включена озвучка ленты; по центру внизу кнопка 📢
     watchBtn = btnBase({ bottom: '14px', left: '56px', width: '48px', height: '48px', borderRadius: '50%', fontSize: '22px', display: 'none' });
-    watchBtn.textContent = '⬇';
-    watchBtn.setAttribute('aria-label', 'Меню ролика: скачать, поделиться');
-    watchBtn.addEventListener('click', e => {
-      e.stopPropagation();
+    setIcon(watchBtn, 'more', 24);
+        watchBtn.addEventListener('click', e => e.stopPropagation());
+    bindTaps(watchBtn, () => 'Меню ролика: загрузка и перевод', () => {
       const info = pageVideo(); if (!info) return;
       openShare(info, pageTitle(), { manual: true });
     });
