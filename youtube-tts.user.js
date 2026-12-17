@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name 📢 YouTube TTS
 // @namespace http://tampermonkey.net/
-// @version 12.6
+// @version 12.8
 // @description Листает ленту YouTube по роликам, озвучивает название и дату; переводит названия на русский; управление с геймпада и медиакнопок
 // @author Vlad
 // @match https://m.youtube.com/*
@@ -636,6 +636,7 @@
     gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2',
     back: 'M15 4l-8 8 8 8',
     phone: 'M7 2h10v20H7zM11 18h2',
+    plus: 'M12 5v14M5 12h14',
     pencil: 'M4 20l1-5L16 4l4 4L9 19zM14 6l4 4',
     ban: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM6 6l12 12',
     reset: 'M4 12a8 8 0 1 0 3-6M4 4v5h5',
@@ -1109,8 +1110,13 @@
       { v: '', n: 'Как в настройках модуля', g: 'gear' }, { v: 'off', n: 'Без очистки', g: 'ban' }, { v: 'on', n: 'Вырезать обязательно', g: 'broom' },
       { v: '0', n: 'Движок Uhm', g: 'bubble' }, { v: '1', n: 'Движок Steady', g: 'wave' }, { v: '2', n: 'Движок GigaAM', g: 'chip' }] },
   ];
-  const loadSeq = () => { try { return JSON.parse(GM_getValue('seq', '')) || null; } catch { return null; } };
-  const saveSeq = q => { try { GM_setValue('seq', JSON.stringify(q)); } catch {} };
+  // Список последовательностей. Пока его нет, единственная старая настройка ('seq') становится первой в списке
+  const loadSeqs = () => {
+    try { const a = JSON.parse(GM_getValue('seqs', '')); if (Array.isArray(a)) return a.filter(Boolean); } catch {}
+    try { const q = JSON.parse(GM_getValue('seq', '')); if (q) return [q]; } catch {}
+    return [];
+  };
+  const saveSeqs = a => { try { GM_setValue('seqs', JSON.stringify(a)); } catch {} };
   const seqOff = (k, q) => (k === 'ch' && q.dl !== 'aud') || (k === 'cl' && (q.dl !== 'aud' || (!!q.ch && !q.ch.includes('o'))));
   const seqText = q => SEQ.filter(r => !seqOff(r.k, q)).map(r => {
     const find = v => r.opts.find(o => o.v === v);
@@ -1182,9 +1188,12 @@
     const def = id => {
       switch (id) {
         case 'seq': {
-          const q = loadSeq();
-          return { n: q ? 'По порядку: ' + seqText(q) : 'Настроить последовательность', info: 'Выполнить выбранную последовательность. Удержание: изменить её',
-            g: 'steps', c: ['#ffd54f', '#ff8f00'], tap: () => q ? runSeq(q) : renderSeq(), hold: () => renderSeq() };
+          const a = loadSeqs();
+          return { n: a.length > 1 ? 'Последовательности: ' + a.length : a.length ? 'По порядку: ' + seqText(a[0]) : 'Настроить последовательность',
+            info: 'Выполнить последовательность, а если их несколько, выбрать из списка. Удержание: список, изменить или добавить',
+            g: 'steps', c: ['#ffd54f', '#ff8f00'],
+            tap: () => { const l = loadSeqs(); if (!l.length) renderSeq(0); else if (l.length === 1) runSeq(l[0]); else renderSeqList(); },
+            hold: () => { if (loadSeqs().length) renderSeqList(); else renderSeq(0); } };
         }
         case 'tab':
           return { n: 'Новая вкладка', info: 'Открыть видео в новой вкладке и перейти в неё', g: 'newtab', c: GRAY,
@@ -1231,13 +1240,58 @@
       if (q.dl === 'aud' && chain) u = u.replace(/;end$/, ';S.chain=' + chain + ';end');
       setTimeout(() => launchIntent(u), q.tr ? 500 : 0);   // сначала вкладка субтитров, потом переход в приложение
     }
-    function renderSeq() {
+    // Список: тап по строке выполняет, карандаш открывает настройку, ➕ добавляет новую
+    function renderSeqList() {
       stopTimer(); view = 'seq';
       pop.textContent = '';
-      const q = Object.assign({ tr: '', dl: 'aud', ch: '', cl: '' }, loadSeq());
+      pop.style.bottom = '8px';
+      const all = loadSeqs();
       const box = document.createElement('div');
       Object.assign(box.style, { width: '100%', display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'center',
         background: 'rgba(20,20,20,0.93)', borderRadius: '20px', padding: '12px', boxSizing: 'border-box', color: '#fff' });
+      box.style.maxHeight = 'calc(100vh - 24px)';
+      box.style.maxHeight = 'calc(100dvh - 24px)';
+      const list = document.createElement('div');
+      Object.assign(list.style, { width: '100%', minHeight: '0', overflowY: 'auto', overscrollBehavior: 'contain',
+        display: 'flex', flexDirection: 'column', gap: '8px' });
+      all.forEach((q, i) => {
+        const line = document.createElement('div');
+        Object.assign(line.style, { display: 'flex', gap: '8px', alignItems: 'center', flexShrink: '0' });
+        const go = Object.assign(document.createElement('button'), { textContent: (i + 1) + '. ' + seqText(q) });
+        Object.assign(go.style, { flex: '1', minWidth: '0', textAlign: 'left', padding: '10px 12px', borderRadius: '12px',
+          border: '1.5px solid #888', background: 'rgba(255,255,255,0.12)', color: '#fff', fontSize: '14px' });
+        go.addEventListener('click', e => { e.stopPropagation(); runSeq(q); });
+        const ed = mkCircle('pencil', GRAY, 'Изменить последовательность ' + (i + 1), () => renderSeq(i));
+        Object.assign(ed.style, { width: '46px', height: '46px', flexShrink: '0' });
+        line.append(go, ed);
+        list.append(line);
+      });
+      const foot = document.createElement('div');
+      Object.assign(foot.style, { display: 'flex', gap: '24px', flexShrink: '0' });
+      foot.append(
+        mkCircle('back', GRAY, 'Назад', () => { view = ''; pop.style.bottom = '100px'; renderMain(); }),
+        mkCircle('plus', ['#43a047', '#1b5e20'], 'Добавить последовательность', () => renderSeq(all.length)));
+      box.append(list, foot);
+      pop.append(box);
+    }
+    // idx — номер в списке; номер за концом списка означает новую (сохраняется после первого выбора или кнопки)
+    function renderSeq(idx) {
+      stopTimer(); view = 'seq';
+      const top = pop.querySelector('[data-seq-scroll]')?.scrollTop || 0;   // выбор пункта не должен отматывать список в начало
+      pop.textContent = '';
+      pop.style.bottom = '8px';
+      const q = Object.assign({ tr: '', dl: 'aud', ch: '', cl: '' }, loadSeqs()[idx]);
+      const save = () => { const a = loadSeqs(); a[idx] = q; saveSeqs(a); };
+      const box = document.createElement('div');
+      Object.assign(box.style, { width: '100%', display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'center',
+        background: 'rgba(20,20,20,0.93)', borderRadius: '20px', padding: '12px', boxSizing: 'border-box', color: '#fff' });
+      box.style.maxHeight = 'calc(100vh - 24px)';
+      box.style.maxHeight = 'calc(100dvh - 24px)';   // где dvh не понимают, остаётся строка выше
+      // Прокручиваются шаги и итог, кнопки «Назад» и «Выполнить» всегда на виду
+      const list = document.createElement('div');
+      list.dataset.seqScroll = '1';
+      Object.assign(list.style, { width: '100%', minHeight: '0', overflowY: 'auto', overscrollBehavior: 'contain',
+        display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'center' });
       SEQ.forEach(r => {
         const off = seqOff(r.k, q);
         const head = Object.assign(document.createElement('div'), { textContent: r.title });
@@ -1248,7 +1302,7 @@
           const at = r.multi ? (q[r.k] || '').indexOf(o.v) : -1, on = r.multi ? at >= 0 : q[r.k] === o.v;
           const b = mkCircle(o.g, on ? ['#43a047', '#1b5e20'] : GRAY, o.n, () => {
             q[r.k] = !r.multi ? o.v : on ? q[r.k].replace(o.v, '') : (q[r.k] || '') + o.v;   // порядок нажатий = порядок сервисов
-            saveSeq(q); renderSeq();
+            save(); renderSeq(idx);
           });
           if (r.multi && on) {
             const num = Object.assign(document.createElement('span'), { textContent: String(at + 1) });
@@ -1260,17 +1314,22 @@
           b.setAttribute('aria-pressed', String(on));
           row.append(b);
         });
-        box.append(head, row);
+        list.append(head, row);
       });
       const sum = Object.assign(document.createElement('div'), { textContent: seqText(q) });
       Object.assign(sum.style, { fontSize: '13px', textAlign: 'center' });
       const foot = document.createElement('div');
-      Object.assign(foot.style, { display: 'flex', gap: '24px' });
+      Object.assign(foot.style, { display: 'flex', gap: '24px', flexShrink: '0' });
       foot.append(
-        mkCircle('back', GRAY, 'Назад', () => { saveSeq(q); view = ''; renderMain(); }),
-        mkCircle('play', ['#ffd54f', '#ff8f00'], 'Выполнить', () => { saveSeq(q); runSeq(q); }));
-      box.append(sum, foot);
+        mkCircle('back', GRAY, 'Назад', () => renderSeqList()),
+        mkCircle('ban', ['#757575', '#212121'], 'Удалить последовательность', () => {
+          const a = loadSeqs(); a.splice(idx, 1); saveSeqs(a); renderSeqList();
+        }),
+        mkCircle('play', ['#ffd54f', '#ff8f00'], 'Выполнить', () => { save(); runSeq(q); }));
+      list.append(sum);
+      box.append(list, foot);
       pop.append(box);
+      list.scrollTop = top;
     }
 
     const circle = id => { const d = def(id); return mkCircle(d.g, d.c, d.n, d.tap, d.hold || (() => sayHint(d.info))); };

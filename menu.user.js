@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         menu
 // @namespace    https://github.com/vladyslavbokovnia/openscript
-// @version      1.12.4
+// @version      1.13.0
 // @description  Озвучка страницы (тап по тексту, ссылке или кнопке — старт, тап во время озвучки — стоп, перемотка свайпами влево/вправо, подсветка, плавная прокрутка), управление геймпадом и медиа-кнопками, чтение поля ввода (геймпад / телефон вертикально) и круговое меню на долгое нажатие по ссылке или кнопке, открывающей страницу: открыть в этой же вкладке или в новой (в том числе в выбранном профиле); тёмная тема включается сама на светлых сайтах (в браузере универсального приложения); перевод страницы на русский, если она не на русском; видео не запускается само (автозапуск, видео-анимации, YouTube) и не грузится, пока вы не нажали на плеер
 // @license      MIT
 // @match        *://*/*
@@ -992,6 +992,7 @@
   /* ---------- перемотка свайпами влево/вправо ---------- */
 
   const SWIPE_RIGHT_NEXT = true;   // вправо — следующая фраза, влево — предыдущая (false — наоборот)
+  const SWIPE_BACK = 2;            // на сколько предложений назад уводит свайп
   const SWIPE_MIN = 50;            // минимальная длина свайпа, px
   const SWIPE_SLOPE = 1.5;         // насколько горизонтальнее вертикали должен быть свайп (большой палец ведёт дугой, с 2 промахов было много)
   const SWIPE_MAX_MS = 900;        // быстрее этого времени
@@ -1028,7 +1029,7 @@
     const t = e.changedTouches[0];
     const dx = t.clientX - s0.x, dy = t.clientY - s0.y;
     if (performance.now() - s0.t > SWIPE_MAX_MS || Math.abs(dx) < SWIPE_MIN || Math.abs(dx) < Math.abs(dy) * SWIPE_SLOPE) return;
-    skipSentence((dx > 0) === SWIPE_RIGHT_NEXT ? 1 : -1);
+    skipSentence((dx > 0) === SWIPE_RIGHT_NEXT ? 1 : -SWIPE_BACK);
   }, { passive: true, capture: true });
 
   window.addEventListener('touchcancel', () => { sw = null; }, { passive: true, capture: true });
@@ -1134,7 +1135,7 @@
   }
 
   // Шаг по предложениям. Длинное предложение, разбитое на части по 220 символов, для перемотки остаётся одним.
-  // «Назад» всегда ведёт в начало предыдущего предложения (а не в начало текущего)
+  // «Назад» отсчитывает -d предложений от начала текущего (d = -1 — в начало предыдущего)
   function skipSentence(d) {
     if (S.state === 'idle' || !S.chunks.length) return;
     if (d > 0) {
@@ -1143,7 +1144,9 @@
       jumpChunk(j);
       return;
     }
-    jumpChunk(sentStart(Math.max(0, sentStart(S.ci) - 1)));
+    let i = sentStart(S.ci);
+    for (let n = d; n < 0; n++) i = sentStart(Math.max(0, i - 1));
+    jumpChunk(i);
   }
 
   function paraStart(i) {
