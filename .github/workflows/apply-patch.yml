@@ -1,0 +1,36 @@
+name: Apply patch
+
+# Запускается, когда в main появляется .github/apply.patch.
+# Рядом нужен .github/apply.sha256: контрольные суммы всех файлов после патча (формат sha256sum).
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/apply.patch'
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Apply, verify and commit
+        run: |
+          set -euo pipefail
+          git apply --index --unidiff-zero .github/apply.patch
+          # каждый изменённый файл должен быть в списке сумм
+          git -c core.quotePath=false diff --cached --name-only | while read -r f; do
+            awk '{print $2}' .github/apply.sha256 | grep -qxF "$f" || { echo "Нет суммы для $f"; exit 1; }
+          done
+          sha256sum -c .github/apply.sha256
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -q .github/apply.patch .github/apply.sha256
+          git commit -m "$(git log -1 --format=%s) (применено)"
+          git push
