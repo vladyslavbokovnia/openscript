@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         menu
 // @namespace    https://github.com/vladyslavbokovnia/openscript
-// @version      1.12.3
+// @version      1.12.4
 // @description  Озвучка страницы (тап по тексту, ссылке или кнопке — старт, тап во время озвучки — стоп, перемотка свайпами влево/вправо, подсветка, плавная прокрутка), управление геймпадом и медиа-кнопками, чтение поля ввода (геймпад / телефон вертикально) и круговое меню на долгое нажатие по ссылке или кнопке, открывающей страницу: открыть в этой же вкладке или в новой (в том числе в выбранном профиле); тёмная тема включается сама на светлых сайтах (в браузере универсального приложения); перевод страницы на русский, если она не на русском; видео не запускается само (автозапуск, видео-анимации, YouTube) и не грузится, пока вы не нажали на плеер
 // @license      MIT
 // @match        *://*/*
@@ -89,12 +89,14 @@
     trAuto: 'Переводить на русский сразу, если страница не на русском',
     noVideo: 'Видео не запускается само и не грузится (пока не нажмёте на плеер)'
   };
+  // На YouTube озвучка страницы выключена совсем (тап, геймпад, медиа-кнопки, наклон); остальное — круговое меню, блокировка автозапуска видео — работает
+  const NO_READ = /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i.test(location.hostname);
   const cfg = {};
   for (const k of Object.keys(DEF)) {
     let v = DEF[k];
     try { v = GM_getValue(k, DEF[k]); } catch (e) {}
-    cfg[k] = !!v;
-    try { GM_addValueChangeListener(k, (n, o, nv, remote) => { cfg[k] = !!nv; if (remote) onCfgChange(k); }); } catch (e) {}
+    cfg[k] = !!v && !(NO_READ && k === 'read');
+    try { GM_addValueChangeListener(k, (n, o, nv, remote) => { cfg[k] = !!nv && !(NO_READ && k === 'read'); if (remote) onCfgChange(k); }); } catch (e) {}
   }
 
   // Плавность прокрутки: чем больше значение, тем мягче текст догоняет озвучку
@@ -136,6 +138,7 @@
     menuIds = [];
     for (const k of Object.keys(LABELS)) {
       if (k === 'darkAuto' && darkState() < 0) continue;     // нет тёмной темы приложения — пункт не нужен
+      if (k === 'read' && NO_READ) continue;                 // на YouTube озвучка выключена насовсем
       menuIds.push(GM_registerMenuCommand((cfg[k] ? '✅ ' : '⬜ ') + LABELS[k], () => {
         cfg[k] = !cfg[k];
         try { GM_setValue(k, cfg[k]); } catch (e) {}
