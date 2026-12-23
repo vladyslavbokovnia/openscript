@@ -65,21 +65,32 @@
   let wd1 = null, wd2 = null, dbg = '';
   function clearWD() { clearTimeout(wd1); clearTimeout(wd2); wd1 = wd2 = null; }
 
+  let speakSerial = 0;
   function speak(text, onDone) {
-    clearWD(); synth.cancel();
+    clearWD();
+    const run = ++speakSerial;
+    synth.cancel();
     let cur = null, fin = false, started = false;
-    const done = () => { if (fin) return; fin = true; clearWD(); onDone && onDone(); };
+    const live = () => run === speakSerial;
+    const done = () => { if (!live() || fin) return; fin = true; clearWD(); onDone && onDone(); };
     const mk = () => {
       const u = new SpeechSynthesisUtterance(text);
       u.lang = CFG.lang; u.rate = CFG.rate; u.pitch = 1.0; u.volume = 1.0;
-      u.onstart = () => { if (cur === u) started = true; };
-      u.onend = u.onerror = () => { if (cur === u) done(); };
+      u.onstart = () => { if (live() && cur === u) started = true; };
+      u.onend = u.onerror = () => { if (live() && cur === u) done(); };
       return u;
     };
-    cur = mk(); synth.speak(cur);
-    // Страховка от зависаний: не стартовало — повтор один раз; не закончилось — идём дальше
-    wd1 = setTimeout(() => { if (!fin && !started) { synth.cancel(); cur = mk(); synth.speak(cur); } }, 2500);
-    wd2 = setTimeout(() => { if (!fin) { dbg = 'таймаут озвучки'; synth.cancel(); done(); } }, 5000 + text.length * 120 / CFG.rate);
+    // Android TTS может ещё произносить предыдущую фразу после cancel().
+    // Даём движку завершить остановку и не ставим новую фразу в очередь сразу.
+    wd1 = setTimeout(() => {
+      if (!live() || fin) return;
+      cur = mk(); synth.speak(cur);
+      // Страховка от зависания старта: повторяем только если текущий запуск ещё жив.
+      wd1 = setTimeout(() => {
+        if (live() && !fin && !started) { synth.cancel(); cur = mk(); synth.speak(cur); }
+      }, 2500);
+    }, 300);
+    wd2 = setTimeout(() => { if (live() && !fin) { dbg = 'таймаут озвучки'; synth.cancel(); done(); } }, 5300 + text.length * 120 / CFG.rate);
   }
 
   // ── Состояние ─────────────────────────────────────────────────────────────
