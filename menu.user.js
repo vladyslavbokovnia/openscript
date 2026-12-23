@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         menu
 // @namespace    https://github.com/vladyslavbokovnia/openscript
-// @version      1.13.0
+// @version      1.13.1
 // @description  Озвучка страницы (тап по тексту, ссылке или кнопке — старт, тап во время озвучки — стоп, перемотка свайпами влево/вправо, подсветка, плавная прокрутка), управление геймпадом и медиа-кнопками, чтение поля ввода (геймпад / телефон вертикально) и круговое меню на долгое нажатие по ссылке или кнопке, открывающей страницу: открыть в этой же вкладке или в новой (в том числе в выбранном профиле); тёмная тема включается сама на светлых сайтах (в браузере универсального приложения); перевод страницы на русский, если она не на русском; видео не запускается само (автозапуск, видео-анимации, YouTube) и не грузится, пока вы не нажали на плеер
 // @license      MIT
 // @match        *://*/*
@@ -746,7 +746,7 @@
     const s = Math.max(c.s, from || 0);
     const text = S.doc.text;
     const r0 = rate, t1 = performance.now();
-    let started = 0, painted = false, finished = false, adopted = false;
+    let started = 0, painted = false, finished = false, adopted = false, lastBoundaryIdx = -1;
 
     // Текущей (по ней идут прокрутка, подсветка и перемотка свайпами) фраза становится, когда речь по ней реально пошла,
     // а не когда она поставлена в очередь: у сетевых голосов между фразами пауза в долю секунды и больше, и если считать
@@ -769,7 +769,7 @@
 
     // событие принимаем, только если это текущая фраза текущего запуска: поздние и повторные события
     // прошлых фраз (после перемотки, cancel(), ошибки) иначе сдвигали бы чтение и подсветку вперёд
-    const live = () => my === S.gen && S.u === u;
+    const live = () => my === S.gen && S.u === u && !finished;
 
     // Подсветка предложения появляется, когда речь реально началась, а не когда фраза поставлена в очередь:
     // после перемотки движок ещё может договаривать прошлую фразу, и подсветка не должна убегать вперёд звука.
@@ -791,10 +791,18 @@
     u.onboundary = ev => {
       if (!live()) return;
       if (ev.name && ev.name !== 'word') return;
+      // Android speech engines иногда присылают запоздалые или некорректные charIndex.
+      // Не позволяем такому событию перескочить назад/за пределы текущего utterance.
+      const rel = Number(ev.charIndex);
+      if (!Number.isFinite(rel) || !Number.isInteger(rel) || rel < 0 || rel >= c.e - s) return;
+      const idx = s + rel;
+      if (idx < lastBoundaryIdx) return;
+      lastBoundaryIdx = idx;
       adopt(performance.now());
-      S.lastIdx = s + ev.charIndex;
+      S.lastIdx = idx;
       S.boundaryAt = performance.now();
-      paintWord(S.lastIdx, ev.charLength);
+      const len = Number(ev.charLength);
+      paintWord(idx, Number.isFinite(len) && len > 0 ? Math.min(len, c.e - idx) : 0);
     };
     u.onend = () => {
       if (!live() || finished) return;
