@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name 📢 YouTube TTS
 // @namespace http://tampermonkey.net/
-// @version 12.8
+// @version 12.9
 // @description Листает ленту YouTube по роликам, озвучивает название и дату; переводит названия на русский; управление с геймпада и медиакнопок
 // @author Vlad
 // @match https://m.youtube.com/*
@@ -98,6 +98,7 @@
   let tiltCooling = false, tiltBaseline = null;
   // Отслеживаем последний озвученный элемент по DOM-ссылке, а не индексу
   let lastSpokenEl = null;
+  let lastSpokenVideoId = null;
 
   // ── Карточки ──────────────────────────────────────────────────────────────
   const CARD_SELECTORS = [
@@ -133,6 +134,17 @@
       for (let p = el.parentElement; p; p = p.parentElement) if (set.has(p)) return false;
       return true;
     });
+  }
+
+  // Устойчивая идентификация карточки: DOM-узлы и индексы YouTube могут меняться
+  // при ленивой загрузке и перестройке ленты, ID видео остаётся тем же.
+  function cardVideoId(card) {
+    const info = card && getVideoInfo(card);
+    return info && info.id ? info.id : null;
+  }
+  function findCardByVideoId(id) {
+    if (!id) return null;
+    return findCards().find(el => cardVideoId(el) === id) || null;
   }
 
   function waitForCards(cb) {
@@ -390,6 +402,7 @@
     index = Math.max(0, Math.min(index, cards.length - 1));
     cardIndex = index;
     const card = cards[cardIndex];
+    const videoId = cardVideoId(card);
 
     // Пропустить не-видео элемент
     if (isSkippable(card)) {
@@ -399,20 +412,28 @@
 
     // Защита от повтора: сравниваем по DOM-ссылке, а не индексу.
     // Это работает корректно даже при перестройке DOM YouTube-ом.
-    if (card === lastSpokenEl) {
+    if ((videoId && videoId === lastSpokenVideoId) || (!videoId && card === lastSpokenEl)) {
       // Элемент тот же — значит мы застряли. Переходим вперёд.
       autoTimer = setTimeout(() => { autoTimer = null; goTo(cardIndex + 1); }, CFG.afterDelay);
       return;
     }
     lastSpokenEl = card;
+    lastSpokenVideoId = videoId;
 
     card.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
 
     const speakCard = () => {
       if (!enabled || speakGen !== myGen) return;
-      let { title, date } = extractInfo(card);
+      // После ожидания перевода YouTube мог заменить DOM-карточку.
+      // Повторно разрешаем её по ID; старую ссылку используем только как безопасный fallback.
+      const currentCard = videoId ? findCardByVideoId(videoId) : (card.isConnected ? card : null);
+      if (!currentCard) {
+        autoTimer = setTimeout(() => { autoTimer = null; goTo(cardIndex); }, 250);
+        return;
+      }
+      let { title, date } = extractInfo(currentCard);
       title = clean(title); date = clean(date);
-      dbg = card.tagName.toLowerCase() + ': ' + (title || 'без заголовка').slice(0, 40);
+      dbg = currentCard.tagName.toLowerCase() + ': ' + (title || 'без заголовка').slice(0, 40);
       if (!title) {
         // Заголовок не найден — пропускаем молча
         autoTimer = setTimeout(() => { autoTimer = null; goTo(cardIndex + 1); }, 200);
@@ -450,7 +471,7 @@
   }
   function resumeTTS() {
     if (!enabled || !paused) return;
-    paused = false; lastSpokenEl = null;
+    paused = false; lastSpokenEl = null; lastSpokenVideoId = null;
     mediaState('playing');
     goTo(findCenterIndex());
   }
@@ -460,7 +481,7 @@
     else pauseTTS();
   }
   function stepCard(d) { if (enabled) goTo(findCenterIndex() + d); }
-  function repeatCard() { if (enabled) { lastSpokenEl = null; goTo(findCenterIndex()); } }
+  function repeatCard() { if (enabled) { lastSpokenEl = null; lastSpokenVideoId = null; goTo(findCenterIndex()); } }
   function changeRate(d) {
     CFG.rate = Math.max(0.5, Math.min(2.0, Math.round((CFG.rate + d) * 100) / 100));
     saveCFG(CFG); showToast(`🔊 Скорость: ${CFG.rate.toFixed(2)}×`, 1200);
@@ -761,7 +782,7 @@
     } else {
       speakGen++; clearTimeout(autoTimer); autoTimer = null; clearWD();
       synth.cancel(); showNavBtns(false); disableTilt();
-      updatePlayBtn('off'); lastSpokenEl = null; paused = false;
+      updatePlayBtn('off'); lastSpokenEl = null; lastSpokenVideoId = null; paused = false;
       mediaStop();
     }
   }
