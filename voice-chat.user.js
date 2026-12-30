@@ -1,0 +1,230 @@
+// ==UserScript==
+// @name         voice-chat
+// @namespace    https://github.com/vladyslavbokovnia/openscript
+// @version      1.1.0
+// @description  Разговор с чатом одной кнопкой пульта: диктовка, прочтение текста, отправка, озвучка ответов
+// @match        *://*/*
+// @run-at       document-idle
+// @noframes
+// @grant        GM_openInTab
+// ==/UserScript==
+(function () {
+  'use strict';
+  if (window.top !== window) return;
+  var V = typeof GM_openInTab === 'function' && GM_openInTab.voice;
+  if (!V) return; // не универсальный браузер или старая версия модуля
+
+  var state = 'idle'; // dictating | stopping | ready | watching
+  var timer = 0, sent = '', baseline, spoken, lastKey = '', changedAt = 0, activeAt = 0, box = null;
+
+  function norm(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
+  function visible(el) { return el.getClientRects().length > 0; }
+
+  // ---------- озвучка ----------
+  function say(text, done) {
+    var parts = norm(text).match(/[^.!?…]+[.!?…]*\s*/g) || [];
+    var chunks = [], cur = '';
+    parts.forEach(function (p) {
+      while (p.length > 600) { chunks.push(p.slice(0, 600)); p = p.slice(600); }
+      if (cur && cur.length + p.length > 600) { chunks.push(cur); cur = ''; }
+      cur += p;
+    });
+    if (cur) chunks.push(cur);
+    if (!chunks.length) { if (done) done(); return; }
+    chunks.forEach(function (c, i) {
+      var u = new SpeechSynthesisUtterance(c);
+      u.lang = /[а-яёіїєґ]/i.test(c) ? (/[іїєґ]/i.test(c) ? 'uk-UA' : 'ru-RU') : 'en-US';
+      if (done && i === chunks.length - 1) u.onend = done;
+      speechSynthesis.speak(u);
+    });
+  }
+  function hush() { try { speechSynthesis.cancel(); } catch (e) {} }
+
+  // ---------- поле ввода ----------
+  var KNOWN = '#prompt-textarea, div.ProseMirror[contenteditable="true"], rich-textarea .ql-editor, #ask-input';
+  function usable(el) { return visible(el) && !el.disabled && !el.readOnly; }
+  function findBox() {
+    var k = Array.prototype.filter.call(document.querySelectorAll(KNOWN), usable);
+    if (k.length) return k[k.length - 1];
+    var all = Array.prototype.filter.call(document.querySelectorAll(
+      'textarea, [contenteditable="true"], [contenteditable=""], input[type="text"], input[type="search"], input:not([type])'), usable);
+    var big = all.filter(function (e) { return e.tagName !== 'INPUT'; });
+    var list = big.length ? big : all;
+    return list[list.length - 1] || null;
+  }
+  function read(el) { return norm('value' in el ? el.value : el.innerText); }
+  function write(el, text) {
+    var old = el.getAttribute('inputmode');
+    el.setAttribute('inputmode', 'none'); // чтобы не выезжала клавиатура
+    el.focus();
+    if ('value' in el) {
+      var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      var full = el.value ? el.value + ' ' + text : text;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, full);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    } else {
+      var sel = window.getSelection();
+      sel.selectAllChildren(el);
+      sel.collapseToEnd();
+      var add = read(el) ? ' ' + text : text;
+      if (!document.execCommand || !document.execCommand('insertText', false, add)) {
+        el.textContent += add;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    }
+    setTimeout(function () {
+      el.blur();
+      if (old === null) el.removeAttribute('inputmode'); else el.setAttribute('inputmode', old);
+    }, 300);
+  }
+
+  // ---------- отправка ----------
+  function sendButton(el) {
+    var p = el;
+    for (var i = 0; i < 7 && p; i++, p = p.parentElement) {
+      var list = p.querySelectorAll('button, [role="button"]');
+      for (var j = list.length - 1; j >= 0; j--) {
+        var b = list[j];
+        var label = [b.getAttribute('aria-label'), b.getAttribute('data-testid'), b.title, b.getAttribute('type')].join(' ');
+        if (visible(b) && !b.disabled && /send|submit|отправ|надісла/i.test(label)) return b;
+      }
+    }
+    return null;
+  }
+  function submit(el) {
+    var text = read(el);
+    ['keydown', 'keypress', 'keyup'].forEach(function (type) {
+      el.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    });
+    // на телефоне многие сайты по Enter делают перенос строки: тогда жмём кнопку отправки
+    setTimeout(function () {
+      if (state !== 'watching' || !el.isConnected || read(el).indexOf(text.slice(0, 40)) < 0) return;
+      var b = sendButton(el);
+      if (b) b.click(); else say('Не получилось отправить');
+    }, 900);
+  }
+
+  // ---------- ответы ----------
+  var ANSWERS = '[data-message-author-role="assistant"], .font-claude-response, .font-claude-message, ' +
+    'model-response message-content, .ds-markdown, [data-content="ai-message"]';
+  var SKIP = 'nav, header, footer, aside, button, form, textarea, select, script, style, noscript, ' +
+    '[contenteditable="true"], [aria-hidden="true"], [role="button"], [role="navigation"], [role="dialog"]';
+  var INLINE = /^(A|SPAN|B|I|EM|STRONG|CODE|SUP|SUB|MARK|U|S|SMALL|BR|FONT)$/;
+
+  function blocks() {
+    var roots = Array.prototype.slice.call(document.querySelectorAll(ANSWERS));
+    if (!roots.length) roots = [document.body];
+    var out = [], seen = new Set();
+    roots.forEach(function (root) {
+      var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), n;
+      while ((n = w.nextNode())) {
+        if (!n.nodeValue.trim()) continue;
+        var el = n.parentElement;
+        while (el && el !== root && INLINE.test(el.tagName)) el = el.parentElement;
+        if (!el || seen.has(el)) continue;
+        seen.add(el);
+        if (el.closest(SKIP) || !visible(el)) continue;
+        var t = norm(el.innerText || el.textContent);
+        if (t) out.push({ el: el, text: t });
+      }
+    });
+    return out;
+  }
+
+  function fresh() {
+    var res = [];
+    blocks().forEach(function (b) {
+      var t = b.text;
+      if (baseline.has(t) || spoken.texts.has(t)) return;
+      if (t === sent || (t.length > 20 && sent.indexOf(t) >= 0)) return; // наш же вопрос
+      if (/^(thinking|searching|думаю|поиск|размышляю)\s*[.…]*$/i.test(t)) return;
+      var was = spoken.els.get(b.el);
+      var part = was && t.indexOf(was) === 0 ? t.slice(was.length) : t; // блок дописали: читаем только хвост
+      if (norm(part)) res.push({ el: b.el, text: t, part: part });
+    });
+    return res;
+  }
+
+  function generating() {
+    return Array.prototype.some.call(document.querySelectorAll('button[aria-label], button[data-testid]'), function (b) {
+      var l = b.getAttribute('aria-label') + ' ' + b.getAttribute('data-testid');
+      return /stop.?(generat|respon|stream)|stop-button|остановить (генер|ответ)/i.test(l) && visible(b);
+    });
+  }
+
+  function watch() {
+    clearInterval(timer);
+    lastKey = ''; changedAt = activeAt = Date.now();
+    timer = setInterval(function () {
+      var list = fresh(), now = Date.now();
+      var key = list.map(function (b) { return b.text; }).join('\n');
+      if (key !== lastKey) { lastKey = key; changedAt = activeAt = now; return; }
+      if (key && now - changedAt > 2500 && (!generating() || now - changedAt > 20000)) {
+        list.forEach(function (b) { spoken.texts.add(b.text); spoken.els.set(b.el, b.text); });
+        lastKey = ''; activeAt = now;
+        say(list.map(function (b) { return /[.!?…:;]$/.test(b.part) ? b.part : b.part + '.'; }).join(' '));
+      }
+      if (now - activeAt > 600000) clearInterval(timer); // 10 минут тишины
+    }, 700);
+  }
+
+  // ---------- кнопка ----------
+  function dictate() {
+    hush();
+    clearInterval(timer);
+    state = 'dictating';
+    V.start();
+  }
+
+  function onText(text) {
+    if (state !== 'dictating' && state !== 'stopping') return;
+    var stopped = state === 'stopping';
+    box = box && box.isConnected ? box : findBox();
+    if (!norm(text) && !(box && read(box))) {
+      state = 'idle';
+      V.stage(3);
+      say(stopped ? 'Ничего не расслышал' : 'Диктовка остановлена');
+      return;
+    }
+    if (!box) { state = 'idle'; V.stage(3); say('Поле ввода не найдено'); return; }
+    if (norm(text)) write(box, norm(text));
+    state = 'ready';
+    V.stage(3);
+    setTimeout(function () { if (state === 'ready') say(read(box)); }, 350);
+  }
+
+  function press() {
+    if (state === 'dictating') { state = 'stopping'; V.stop(); return; }
+    if (state === 'idle' || state === 'watching') { box = null; dictate(); return; } // следующий запрос в этот же чат
+    if (state !== 'ready') return;
+    hush();
+    box = box && box.isConnected ? box : findBox();
+    if (!box || !read(box)) { state = 'idle'; V.stage(3); say('Поле ввода пустое'); return; }
+    sent = read(box);
+    baseline = new Set(blocks().map(function (b) { return b.text; }));
+    spoken = { texts: new Set(), els: new WeakMap() };
+    state = 'watching';
+    V.stage(3);
+    submit(box);
+    watch();
+  }
+
+  window.addEventListener('ua-voice', function (e) {
+    var d = e.detail || {};
+    if (d.type === 'press') press();
+    else if (d.type === 'text') onText(d.text);
+    else if (d.type === 'error') { say('Ошибка распознавания: ' + d.text); onText(''); }
+    else if (d.type === 'abort') { state = 'idle'; clearInterval(timer); hush(); }
+  });
+
+  // страница открыта кнопкой: ждём поле ввода и начинаем диктовку
+  if (V.armed()) {
+    var tries = 0;
+    var wait = setInterval(function () {
+      if (!V.armed()) { clearInterval(wait); return; }
+      box = findBox();
+      if (box && (document.readyState === 'complete' || tries > 10)) { clearInterval(wait); dictate(); }
+      else if (++tries > 60) { clearInterval(wait); V.stage(0); say('Поле ввода не найдено'); }
+    }, 500);
+  }
+})();
