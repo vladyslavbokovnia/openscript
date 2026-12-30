@@ -6,6 +6,7 @@
 - [scripts-test](https://raw.githubusercontent.com/vladyslavbokovnia/openscript/main/scripts-test.user.js)
 - [SUBVOICE](https://raw.githubusercontent.com/vladyslavbokovnia/openscript/main/subvoice.user.js)
 - [Phantom Opera](https://raw.githubusercontent.com/vladyslavbokovnia/openscript/main/te_phantom_opera.user.js)
+- [voice-chat](https://raw.githubusercontent.com/vladyslavbokovnia/openscript/main/voice-chat.user.js)
 - [📢 YouTube TTS](https://raw.githubusercontent.com/vladyslavbokovnia/openscript/main/youtube-tts.user.js)
 <!-- AUTO-INSTALL-LINKS:END -->
 Userscripts для Tampermonkey (Android, Kiwi). Чтобы установить, откройте ссылку «Установить»
