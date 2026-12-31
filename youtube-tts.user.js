@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name 📢 YouTube TTS
 // @namespace http://tampermonkey.net/
-// @version 12.9
+// @version 12.10
 // @description Листает ленту YouTube по роликам, озвучивает название и дату; переводит названия на русский; управление с геймпада и медиакнопок
 // @author Vlad
 // @match https://m.youtube.com/*
@@ -57,7 +57,7 @@
   }
   let CFG = loadCFG();
 
-  const VERSION = '12.3';
+  const VERSION = '12.10';
 
   // ── TTS ───────────────────────────────────────────────────────────────────
   const synth = window.speechSynthesis;
@@ -371,6 +371,18 @@
     return best;
   }
 
+  // Вычисляем следующий индекс по актуальному положению текущего видео.
+  // YouTube может вставлять/удалять карточки во время озвучки, поэтому старый cardIndex
+  // после завершения фразы уже не обязательно указывает на то же видео.
+  function nextIndexAfter(videoId, fallbackIndex) {
+    if (videoId) {
+      const cards = findCards();
+      const current = cards.findIndex(el => cardVideoId(el) === videoId);
+      if (current >= 0) return current + 1;
+    }
+    return Math.max(0, fallbackIndex + 1);
+  }
+
   // ── Навигация ──────────────────────────────────────────────────────────────
   function goTo(index) {
     if (!enabled) return;
@@ -414,7 +426,7 @@
     // Это работает корректно даже при перестройке DOM YouTube-ом.
     if ((videoId && videoId === lastSpokenVideoId) || (!videoId && card === lastSpokenEl)) {
       // Элемент тот же — значит мы застряли. Переходим вперёд.
-      autoTimer = setTimeout(() => { autoTimer = null; goTo(cardIndex + 1); }, CFG.afterDelay);
+      autoTimer = setTimeout(() => { autoTimer = null; goTo(nextIndexAfter(videoId, cardIndex)); }, CFG.afterDelay);
       return;
     }
     lastSpokenEl = card;
@@ -436,7 +448,7 @@
       dbg = currentCard.tagName.toLowerCase() + ': ' + (title || 'без заголовка').slice(0, 40);
       if (!title) {
         // Заголовок не найден — пропускаем молча
-        autoTimer = setTimeout(() => { autoTimer = null; goTo(cardIndex + 1); }, 200);
+        autoTimer = setTimeout(() => { autoTimer = null; goTo(nextIndexAfter(videoId, cardIndex)); }, 200);
         return;
       }
 
@@ -449,7 +461,7 @@
         speak(phrase, () => {
           if (speakGen !== myGen || !enabled) return;
           updatePlayBtn('pause');
-          autoTimer = setTimeout(() => { autoTimer = null; goTo(cardIndex + 1); }, CFG.afterDelay);
+          autoTimer = setTimeout(() => { autoTimer = null; goTo(nextIndexAfter(videoId, cardIndex)); }, CFG.afterDelay);
         });
       }, 80);
     };
