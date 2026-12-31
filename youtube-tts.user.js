@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name 📢 YouTube TTS
 // @namespace http://tampermonkey.net/
-// @version 12.11
+// @version 12.12
 // @description Листает ленту YouTube по роликам, озвучивает название и дату; переводит названия на русский; управление с геймпада и медиакнопок
 // @author Vlad
 // @match https://m.youtube.com/*
@@ -57,7 +57,7 @@
   }
   let CFG = loadCFG();
 
-  const VERSION = '12.11';
+  const VERSION = '12.12';
 
   // ── TTS ───────────────────────────────────────────────────────────────────
   const synth = window.speechSynthesis;
@@ -1701,14 +1701,15 @@
     const h = document.documentElement.scrollHeight;
     const grew = flipH > 0 && h > flipH + 50;
     if (h === flipH) flipSame++; else { flipSame = 0; flipH = h; }
-    if (grew) flipEndSent = false;
+    if (grew) {
+      flipEndSent = false;
+      const t = Date.now();
+      if (t - lastTick > 1200) { lastTick = t; buzz(VIB.tick); }
+    }
     checkNet();
     if (!flipLoop) return;
-    // Короткий отклик на каждый шаг попытки прокрутки, а не только после подгрузки.
-    buzz(VIB.tick);
     if (!grew && flipSame >= 14 && !flipEndSent) {   // ~7 с без роста — лента закончилась
       flipEndSent = true;
-      buzz(VIB.end);
       showToast('🏁 Лента закончилась', 1800);
     }
     // Лента не растёт — «встряхиваем»: чуть вверх, затем снова вниз, чтобы сработала подгрузка
