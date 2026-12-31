@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name 📢 YouTube TTS
 // @namespace http://tampermonkey.net/
-// @version 12.10
+// @version 12.11
 // @description Листает ленту YouTube по роликам, озвучивает название и дату; переводит названия на русский; управление с геймпада и медиакнопок
 // @author Vlad
 // @match https://m.youtube.com/*
@@ -57,7 +57,7 @@
   }
   let CFG = loadCFG();
 
-  const VERSION = '12.10';
+  const VERSION = '12.11';
 
   // ── TTS ───────────────────────────────────────────────────────────────────
   const synth = window.speechSynthesis;
@@ -1662,7 +1662,8 @@
   //   два средних           — лента закончилась (новые ролики не подгружаются)
   //   один короткий на старте — прокрутка началась
   const FLIP_POSES = ['Вверх ногами (портрет)', 'Боком, левый край вниз', 'Боком, правый край вниз', 'Экраном вниз (плашмя)'];
-  const VIB = { start: 60, tick: 20, wifiLost: [350, 120, 350, 120, 350], end: [200, 120, 200] };
+  // Различимые сигналы: короткий тик на каждый шаг прокрутки, длинный — потеря Wi-Fi.
+  const VIB = { start: 45, tick: 28, wifiLost: 850, end: [130, 90, 130] };
   let flipT = null, flipLoop = null, flipBlocked = false;
   const CONT_SEL = 'ytm-continuation-item-renderer,ytd-continuation-item-renderer,[class*="continuation-item"]';
   let flipH = 0, flipSame = 0, flipEndSent = false, lastTick = 0, flipNet = null;
@@ -1700,17 +1701,16 @@
     const h = document.documentElement.scrollHeight;
     const grew = flipH > 0 && h > flipH + 50;
     if (h === flipH) flipSame++; else { flipSame = 0; flipH = h; }
-    if (grew) {
-      flipEndSent = false;
-      const t = Date.now();
-      if (t - lastTick > 1200) { lastTick = t; buzz(VIB.tick); }
-    } else if (flipSame >= 14 && !flipEndSent) {   // ~7 с без роста — лента закончилась
+    if (grew) flipEndSent = false;
+    checkNet();
+    if (!flipLoop) return;
+    // Короткий отклик на каждый шаг попытки прокрутки, а не только после подгрузки.
+    buzz(VIB.tick);
+    if (!grew && flipSame >= 14 && !flipEndSent) {   // ~7 с без роста — лента закончилась
       flipEndSent = true;
       buzz(VIB.end);
       showToast('🏁 Лента закончилась', 1800);
     }
-    checkNet();
-    if (!flipLoop) return;
     // Лента не растёт — «встряхиваем»: чуть вверх, затем снова вниз, чтобы сработала подгрузка
     if (flipSame >= 3 && flipSame % 2 === 1) { window.scrollBy(0, -500); return; }
     const c = document.querySelector(CONT_SEL);
@@ -1741,11 +1741,14 @@
     flipHalt();
   }
   function inFlipPose(e) {
-    const b = e.beta, g = e.gamma || 0;
+    const b = e.beta, g = e.gamma;
+    if (b == null || g == null) return false;
     switch (CFG.flipPose | 0) {
-      case 1: return g < -65;                                 // боком, левый край вниз
-      case 2: return g > 65;                                  // боком, правый край вниз
-      case 3: return Math.abs(b) > 150 && Math.abs(g) < 30;   // экраном вниз, плашмя
+      // Для боковых положений дополнительно требуем почти горизонтальную ориентацию
+      // корпуса по beta: перевёрнутый портрет больше не подходит под боковой жест.
+      case 1: return g < -70 && Math.abs(b) < 35;              // боком, левый край вниз
+      case 2: return g > 70 && Math.abs(b) < 35;               // боком, правый край вниз
+      case 3: return Math.abs(b) > 150 && Math.abs(g) < 30;    // экраном вниз, плашмя
       default: return b < -60 && b > -125 && Math.abs(g) < 50; // вверх ногами, портрет
     }
   }
