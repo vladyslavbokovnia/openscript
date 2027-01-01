@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         menu
 // @namespace    https://github.com/vladyslavbokovnia/openscript
-// @version      1.14.0
+// @version      1.14.1
 // @description  Озвучка страницы (тап по тексту, ссылке или кнопке — старт, тап во время озвучки — стоп, перемотка свайпами влево/вправо, подсветка, плавная прокрутка), управление геймпадом и медиа-кнопками, чтение поля ввода (геймпад / телефон вертикально) и круговое меню на долгое нажатие по ссылке или кнопке, открывающей страницу: открыть в этой же вкладке или в новой (в том числе в выбранном профиле); тёмная тема включается сама на светлых сайтах (в браузере универсального приложения); перевод страницы на русский, если она не на русском; видео не запускается само (автозапуск, видео-анимации, YouTube) и не грузится, пока вы не нажали на плеер
 // @license      MIT
 // @match        *://*/*
@@ -526,7 +526,7 @@
 
   /* ---------- модель текста страницы ---------- */
 
-  function buildDoc(roots) {
+  function buildDoc(roots, only) {
     const segs = [];
     const map = new Map();
     let text = '';
@@ -560,6 +560,7 @@
         if (!p) return NodeFilter.FILTER_REJECT;
         if (/^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|SELECT|OPTION)$/i.test(p.tagName) || p.closest('svg')) return NodeFilter.FILTER_REJECT;
         if (!n.data.trim()) return NodeFilter.FILTER_REJECT;
+        if (only && !only.has(n)) return NodeFilter.FILTER_REJECT;
         return visible(p) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
       }
     });
@@ -2028,10 +2029,12 @@
     const old = S.ext && S.state !== 'idle' ? S.ext : [];      // ответ ещё читается: дописываем в конец
     const all = old.concat(Array.from(els)).filter((el, i, a) =>
       el.isConnected && a.indexOf(el) === i && !a.some(o => o !== el && o.contains(el)));
-    const doc = buildDoc(all), chunks = makeChunks(doc.text);
+    // читаем только те куски текста, что отобрал voice-chat, а не всё внутри блоков
+    const only = e.detail.nodes ? new Set([...(old.length ? S.extOnly || [] : []), ...e.detail.nodes]) : null;
+    const doc = buildDoc(all, only), chunks = makeChunks(doc.text);
     if (!chunks.length) return;
     e.preventDefault();                                         // приняли: voice-chat сам не озвучивает
-    S.doc = doc; S.chunks = chunks; S.ext = all;
+    S.doc = doc; S.chunks = chunks; S.ext = all; S.extOnly = only;
     if (!old.length) { S.noScrollUntil = 0; speakFrom(0); }
   });
   window.addEventListener('ua-read-stop', () => { if (S.state !== 'idle') stopReading(); });

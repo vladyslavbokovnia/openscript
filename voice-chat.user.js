@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         voice-chat
 // @namespace    https://github.com/vladyslavbokovnia/openscript
-// @version      1.5.0
+// @version      1.5.1
 // @description  Разговор с чатом одной кнопкой пульта: диктовка, прочтение текста, отправка, озвучка ответов
 // @match        *://*/*
 // @run-at       document-idle
@@ -133,7 +133,7 @@
   // ---------- ответы ----------
   var ANSWERS = '[data-message-author-role="assistant"], .font-claude-response, .font-claude-message, ' +
     'model-response message-content, .ds-markdown, [data-content="ai-message"]';
-  var SKIP = 'nav, header, footer, aside, button, form, textarea, select, script, style, noscript, ' +
+  var SKIP = 'pre, svg, nav, header, footer, aside, button, form, textarea, select, script, style, noscript, ' +
     '[contenteditable="true"], [aria-hidden="true"], [role="button"], [role="navigation"], [role="dialog"]';
   var KNOWN_CHATS = /(^|\.)(claude\.ai|chatgpt\.com|gemini\.google\.com|deepseek\.com|copilot\.microsoft\.com)$/;
   var NOT_ANSWER = '[data-testid="user-message"], [data-message-author-role="user"], [class*="thinking" i], [data-testid*="thinking" i], details';
@@ -144,23 +144,26 @@
     var roots = Array.prototype.slice.call(document.querySelectorAll(ANSWERS));
     // на известных чатах читаем только ответы; всю страницу берём, лишь если разметка сайта не найдена долго
     if (!roots.length && (!KNOWN_CHATS.test(location.hostname) || Date.now() - sentAt > 45000)) roots = [document.body];
-    var out = [], seen = new Set();
+    var out = [], found = new Map(), done = new Set();
     roots.forEach(function (root) {
       var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), n;
       while ((n = w.nextNode())) {
-        if (!n.nodeValue.trim()) continue;
-        var el = n.parentElement;
+        var own = n.parentElement, el = own;
+        if (!own || done.has(n)) continue;
+        done.add(n);
         while (el && el !== root && INLINE.test(el.tagName)) el = el.parentElement;
-        if (!el || seen.has(el)) continue;
-        seen.add(el);
-        if (el.closest(SKIP) || el.closest(NOT_ANSWER) || !visible(el) || el.getBoundingClientRect().width === 1) continue;
+        // проверяем сам кусок текста: кнопка или ссылка-источник бывают внутри абзаца
+        if (!el || own.closest(SKIP) || own.closest(NOT_ANSWER) || !visible(own) || el.getBoundingClientRect().width === 1) continue;
         // у Claude основной текст ответа помечен отдельным классом, остальное служебное
         if (root.querySelector(MAIN) && !el.closest(MAIN + ', li, h1, h2, h3, h4, h5, h6, td, th, blockquote')) continue;
-        var t = norm(el.innerText || el.textContent);
-        if (t) out.push({ el: el, text: t });
+        var b = found.get(el);
+        if (!b) { b = { el: el, text: '', nodes: [] }; found.set(el, b); out.push(b); }
+        b.text += n.nodeValue;
+        b.nodes.push(n);
       }
     });
-    return out;
+    out.forEach(function (b) { b.text = norm(b.text); });
+    return out.filter(function (b) { return b.text; });
   }
 
   function fresh() {
@@ -173,7 +176,7 @@
       if (/^(thinking|searching|думаю|поиск|размышляю)\s*[.…]*$/i.test(t)) return;
       var was = spoken.els.get(b.el);
       var part = was && t.indexOf(was) === 0 ? t.slice(was.length) : t; // блок дописали: читаем только хвост
-      if (norm(part)) res.push({ el: b.el, text: t, part: part });
+      if (norm(part)) res.push({ el: b.el, text: t, part: part, nodes: b.nodes });
     });
     return res;
   }
@@ -215,7 +218,10 @@
         lastKey = ''; activeAt = now;
         offerDebug(list);
         // если установлен menu, читает он (свайпы и перемотка); иначе озвучиваем сами
-        var read = new CustomEvent('ua-read', { cancelable: true, detail: { els: list.map(function (b) { return b.el; }) } });
+        var read = new CustomEvent('ua-read', { cancelable: true, detail: {
+          els: list.map(function (b) { return b.el; }),
+          nodes: [].concat.apply([], list.map(function (b) { return b.nodes; }))
+        } });
         if (window.dispatchEvent(read)) say(list.map(function (b) { return /[.!?…:;]$/.test(b.part) ? b.part : b.part + '.'; }).join(' '));
       }
       if (now - activeAt > 600000) clearInterval(timer); // 10 минут тишины
