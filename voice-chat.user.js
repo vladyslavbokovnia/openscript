@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         voice-chat
 // @namespace    https://github.com/vladyslavbokovnia/openscript
-// @version      1.2.1
+// @version      1.3.0
 // @description  Разговор с чатом одной кнопкой пульта: диктовка, прочтение текста, отправка, озвучка ответов
 // @match        *://*/*
 // @run-at       document-idle
 // @noframes
 // @grant        GM_openInTab
+// @grant        GM_setClipboard
 // @updateURL    https://raw.githubusercontent.com/vladyslavbokovnia/openscript/main/voice-chat.user.js
 // @downloadURL  https://raw.githubusercontent.com/vladyslavbokovnia/openscript/main/voice-chat.user.js
 // ==/UserScript==
@@ -17,7 +18,7 @@
   if (!V) return; // не универсальный браузер или старая версия модуля
 
   var state = 'idle'; // dictating | stopping | ready | watching
-  var timer = 0, sent = '', baseline, spoken, lastKey = '', changedAt = 0, activeAt = 0, box = null, base = null;
+  var timer = 0, sent = '', baseline, spoken, lastKey = '', changedAt = 0, activeAt = 0, box = null, base = null, sentAt = 0;
 
   function norm(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
   function visible(el) { return el.getClientRects().length > 0; }
@@ -93,6 +94,8 @@
       (document.body || document.documentElement).appendChild(badgeEl);
     }
     badgeEl.textContent = text;
+    badgeEl.onclick = null;
+    badgeEl.style.pointerEvents = 'none';
     badgeEl.style.display = '';
     clearTimeout(badgeTimer);
     if (hideAfter) badgeTimer = setTimeout(function () { badgeEl.style.display = 'none'; }, hideAfter);
@@ -129,11 +132,15 @@
     'model-response message-content, .ds-markdown, [data-content="ai-message"]';
   var SKIP = 'nav, header, footer, aside, button, form, textarea, select, script, style, noscript, ' +
     '[contenteditable="true"], [aria-hidden="true"], [role="button"], [role="navigation"], [role="dialog"]';
+  var KNOWN_CHATS = /(^|\.)(claude\.ai|chatgpt\.com|gemini\.google\.com|deepseek\.com|copilot\.microsoft\.com)$/;
+  var NOT_ANSWER = '[data-testid="user-message"], [data-message-author-role="user"], [class*="thinking" i], [data-testid*="thinking" i], details';
+  var MAIN = '.font-claude-response-body';
   var INLINE = /^(A|SPAN|B|I|EM|STRONG|CODE|SUP|SUB|MARK|U|S|SMALL|BR|FONT)$/;
 
   function blocks() {
     var roots = Array.prototype.slice.call(document.querySelectorAll(ANSWERS));
-    if (!roots.length) roots = [document.body];
+    // на известных чатах читаем только ответы; всю страницу берём, лишь если разметка сайта не найдена долго
+    if (!roots.length && (!KNOWN_CHATS.test(location.hostname) || Date.now() - sentAt > 45000)) roots = [document.body];
     var out = [], seen = new Set();
     roots.forEach(function (root) {
       var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), n;
@@ -143,7 +150,9 @@
         while (el && el !== root && INLINE.test(el.tagName)) el = el.parentElement;
         if (!el || seen.has(el)) continue;
         seen.add(el);
-        if (el.closest(SKIP) || !visible(el)) continue;
+        if (el.closest(SKIP) || el.closest(NOT_ANSWER) || !visible(el) || el.getBoundingClientRect().width === 1) continue;
+        // у Claude основной текст ответа помечен отдельным классом, остальное служебное
+        if (root.querySelector(MAIN) && !el.closest(MAIN + ', li, h1, h2, h3, h4, h5, h6, td, th, blockquote')) continue;
         var t = norm(el.innerText || el.textContent);
         if (t) out.push({ el: el, text: t });
       }
@@ -156,7 +165,8 @@
     blocks().forEach(function (b) {
       var t = b.text;
       if (baseline.has(t) || spoken.texts.has(t)) return;
-      if (t === sent || (t.length > 20 && sent.indexOf(t) >= 0)) return; // наш же вопрос
+      if ((t.length > 11 && sent.indexOf(t) >= 0) || t === sent ||
+          (t.indexOf(sent) >= 0 && t.length < sent.length + 30)) return; // наш же вопрос
       if (/^(thinking|searching|думаю|поиск|размышляю)\s*[.…]*$/i.test(t)) return;
       var was = spoken.els.get(b.el);
       var part = was && t.indexOf(was) === 0 ? t.slice(was.length) : t; // блок дописали: читаем только хвост
@@ -172,6 +182,24 @@
     });
   }
 
+  // нажатие на плашку копирует, откуда взят прочитанный текст: чтобы убрать лишнее
+  function offerDebug(list) {
+    var lines = list.map(function (b) {
+      var path = [], e = b.el;
+      for (var i = 0; i < 4 && e && e !== document.body; i++, e = e.parentElement) {
+        var id = e.getAttribute('data-testid');
+        path.push(e.tagName.toLowerCase() + (id ? '#' + id : '') + '.' + String(e.getAttribute('class') || '').slice(0, 60));
+      }
+      return '«' + b.part.slice(0, 40) + '» ' + path.join(' < ');
+    });
+    badge('📋 Читаю. Лишнее? Коснитесь', 12000);
+    badgeEl.style.pointerEvents = 'auto';
+    badgeEl.onclick = function () {
+      GM_setClipboard('Отладка озвучки ' + location.hostname + '\n' + lines.join('\n'));
+      badge('Скопировано', 2000);
+    };
+  }
+
   function watch() {
     clearInterval(timer);
     lastKey = ''; changedAt = activeAt = Date.now();
@@ -182,6 +210,7 @@
       if (key && now - changedAt > 2500 && (!generating() || now - changedAt > 20000)) {
         list.forEach(function (b) { spoken.texts.add(b.text); spoken.els.set(b.el, b.text); });
         lastKey = ''; activeAt = now;
+        offerDebug(list);
         say(list.map(function (b) { return /[.!?…:;]$/.test(b.part) ? b.part : b.part + '.'; }).join(' '));
       }
       if (now - activeAt > 600000) clearInterval(timer); // 10 минут тишины
@@ -214,7 +243,7 @@
     badge('Нажмите ещё раз, чтобы отправить', 5000);
     state = 'ready';
     V.stage(3);
-    setTimeout(function () { if (state === 'ready') say(read(box)); }, 350);
+    setTimeout(function () { if (state === 'ready') say(read(box)); }, 900);
   }
 
   function press() {
@@ -225,6 +254,7 @@
     box = box && box.isConnected ? box : findBox();
     if (!box || !read(box)) { state = 'idle'; V.stage(3); say('Поле ввода пустое'); return; }
     sent = read(box);
+    sentAt = Date.now();
     baseline = new Set(blocks().map(function (b) { return b.text; }));
     spoken = { texts: new Set(), els: new WeakMap() };
     state = 'watching';
