@@ -1,12 +1,14 @@
 // ==UserScript==
 // @name         voice-chat
 // @namespace    https://github.com/vladyslavbokovnia/openscript
-// @version      1.2.0
+// @version      1.2.1
 // @description  Разговор с чатом одной кнопкой пульта: диктовка, прочтение текста, отправка, озвучка ответов
 // @match        *://*/*
 // @run-at       document-idle
 // @noframes
 // @grant        GM_openInTab
+// @updateURL    https://raw.githubusercontent.com/vladyslavbokovnia/openscript/main/voice-chat.user.js
+// @downloadURL  https://raw.githubusercontent.com/vladyslavbokovnia/openscript/main/voice-chat.user.js
 // ==/UserScript==
 (function () {
   'use strict';
