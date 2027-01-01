@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         voice-chat
 // @namespace    https://github.com/vladyslavbokovnia/openscript
-// @version      1.3.0
+// @version      1.5.0
 // @description  Разговор с чатом одной кнопкой пульта: диктовка, прочтение текста, отправка, озвучка ответов
 // @match        *://*/*
 // @run-at       document-idle
@@ -41,7 +41,10 @@
       speechSynthesis.speak(u);
     });
   }
-  function hush() { try { speechSynthesis.cancel(); } catch (e) {} }
+  function hush() {
+    window.dispatchEvent(new Event('ua-read-stop')); // читалка скрипта menu
+    try { speechSynthesis.cancel(); } catch (e) {}
+  }
 
   // ---------- поле ввода ----------
   var KNOWN = '#prompt-textarea, div.ProseMirror[contenteditable="true"], rich-textarea .ql-editor, #ask-input';
@@ -211,7 +214,9 @@
         list.forEach(function (b) { spoken.texts.add(b.text); spoken.els.set(b.el, b.text); });
         lastKey = ''; activeAt = now;
         offerDebug(list);
-        say(list.map(function (b) { return /[.!?…:;]$/.test(b.part) ? b.part : b.part + '.'; }).join(' '));
+        // если установлен menu, читает он (свайпы и перемотка); иначе озвучиваем сами
+        var read = new CustomEvent('ua-read', { cancelable: true, detail: { els: list.map(function (b) { return b.el; }) } });
+        if (window.dispatchEvent(read)) say(list.map(function (b) { return /[.!?…:;]$/.test(b.part) ? b.part : b.part + '.'; }).join(' '));
       }
       if (now - activeAt > 600000) clearInterval(timer); // 10 минут тишины
     }, 700);

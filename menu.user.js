@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         menu
 // @namespace    https://github.com/vladyslavbokovnia/openscript
-// @version      1.13.3
+// @version      1.14.0
 // @description  Озвучка страницы (тап по тексту, ссылке или кнопке — старт, тап во время озвучки — стоп, перемотка свайпами влево/вправо, подсветка, плавная прокрутка), управление геймпадом и медиа-кнопками, чтение поля ввода (геймпад / телефон вертикально) и круговое меню на долгое нажатие по ссылке или кнопке, открывающей страницу: открыть в этой же вкладке или в новой (в том числе в выбранном профиле); тёмная тема включается сама на светлых сайтах (в браузере универсального приложения); перевод страницы на русский, если она не на русском; видео не запускается само (автозапуск, видео-анимации, YouTube) и не грузится, пока вы не нажали на плеер
 // @license      MIT
 // @match        *://*/*
@@ -526,7 +526,7 @@
 
   /* ---------- модель текста страницы ---------- */
 
-  function buildDoc() {
+  function buildDoc(roots) {
     const segs = [];
     const map = new Map();
     let text = '';
@@ -552,7 +552,9 @@
     };
 
     if (!document.body) return { segs, map, text };
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+    let lastBlock = null;
+    for (const root of roots || [document.body]) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode(n) {
         const p = n.parentElement;
         if (!p) return NodeFilter.FILTER_REJECT;
@@ -562,7 +564,7 @@
       }
     });
 
-    let lastBlock = null, n;
+    let n;
     while ((n = walker.nextNode())) {
       const b = blockOf(n.parentElement);
       if (segs.length) text += (b !== lastBlock ? '\n' : ' ');
@@ -571,6 +573,7 @@
       map.set(n, segs.length - 1);
       text += n.data.replace(/\s/g, ' ');      // длина сохраняется, \n только наши разделители
       if (text.length > MAX_CHARS) break;
+    }
     }
     return { segs, map, text };
   }
@@ -860,6 +863,7 @@
     S.u = null;
     try { speechSynthesis.cancel(); } catch (e) {}
     S.state = 'idle';
+    S.ext = null;
     S.doc = null; S.chunks = []; S.sp = null; S.sy = null; S.lang = null; S.pendIdx = -1;
     if (HL) { HL.sent.clear(); HL.word.clear(); }
     saveCps();
@@ -2016,6 +2020,21 @@
     if (now - S.ownScrollAt < 200 || now - openedAt < 500) return;
     close();
   }, { passive: true, capture: true });
+
+  // voice-chat отдаёт сюда ответ чата: читаем только его, с перемоткой свайпами и кнопками пульта
+  window.addEventListener('ua-read', e => {
+    const els = e.detail && e.detail.els;
+    if (!cfg.read || !els || !('speechSynthesis' in window)) return;
+    const old = S.ext && S.state !== 'idle' ? S.ext : [];      // ответ ещё читается: дописываем в конец
+    const all = old.concat(Array.from(els)).filter((el, i, a) =>
+      el.isConnected && a.indexOf(el) === i && !a.some(o => o !== el && o.contains(el)));
+    const doc = buildDoc(all), chunks = makeChunks(doc.text);
+    if (!chunks.length) return;
+    e.preventDefault();                                         // приняли: voice-chat сам не озвучивает
+    S.doc = doc; S.chunks = chunks; S.ext = all;
+    if (!old.length) { S.noScrollUntil = 0; speakFrom(0); }
+  });
+  window.addEventListener('ua-read-stop', () => { if (S.state !== 'idle') stopReading(); });
 
   window.addEventListener('pagehide', () => stopReading());
 })();
