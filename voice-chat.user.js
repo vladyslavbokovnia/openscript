@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         voice-chat
 // @namespace    https://github.com/vladyslavbokovnia/openscript
-// @version      1.1.0
+// @version      1.2.0
 // @description  Разговор с чатом одной кнопкой пульта: диктовка, прочтение текста, отправка, озвучка ответов
 // @match        *://*/*
 // @run-at       document-idle
@@ -15,7 +15,7 @@
   if (!V) return; // не универсальный браузер или старая версия модуля
 
   var state = 'idle'; // dictating | stopping | ready | watching
-  var timer = 0, sent = '', baseline, spoken, lastKey = '', changedAt = 0, activeAt = 0, box = null;
+  var timer = 0, sent = '', baseline, spoken, lastKey = '', changedAt = 0, activeAt = 0, box = null, base = null;
 
   function norm(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
   function visible(el) { return el.getClientRects().length > 0; }
@@ -53,29 +53,47 @@
     return list[list.length - 1] || null;
   }
   function read(el) { return norm('value' in el ? el.value : el.innerText); }
-  function write(el, text) {
+  // заменяет всё содержимое поля: так черновик диктовки обновляется по ходу речи
+  function write(el, full) {
     var old = el.getAttribute('inputmode');
     el.setAttribute('inputmode', 'none'); // чтобы не выезжала клавиатура
     el.focus();
     if ('value' in el) {
       var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      var full = el.value ? el.value + ' ' + text : text;
       Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, full);
       el.dispatchEvent(new Event('input', { bubbles: true }));
     } else {
-      var sel = window.getSelection();
-      sel.selectAllChildren(el);
-      sel.collapseToEnd();
-      var add = read(el) ? ' ' + text : text;
-      if (!document.execCommand || !document.execCommand('insertText', false, add)) {
-        el.textContent += add;
+      window.getSelection().selectAllChildren(el);
+      if (!document.execCommand || !document.execCommand('insertText', false, full)) {
+        el.textContent = full;
         el.dispatchEvent(new Event('input', { bubbles: true }));
       }
     }
-    setTimeout(function () {
-      el.blur();
-      if (old === null) el.removeAttribute('inputmode'); else el.setAttribute('inputmode', old);
-    }, 300);
+    el.blur();
+    if (old === null) el.removeAttribute('inputmode'); else el.setAttribute('inputmode', old);
+  }
+  function fill(text) {
+    box = box && box.isConnected ? box : findBox();
+    if (!box) return false;
+    if (base === null) base = read(box); // что было в поле до диктовки
+    write(box, base ? base + ' ' + text : text);
+    return true;
+  }
+
+  // ---------- плашка состояния ----------
+  var badgeEl = null, badgeTimer = 0;
+  function badge(text, hideAfter) {
+    if (!badgeEl || !badgeEl.isConnected) {
+      badgeEl = document.createElement('div');
+      badgeEl.setAttribute('aria-hidden', 'true'); // чтобы не озвучивалась как ответ
+      badgeEl.style.cssText = 'position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:2147483647;' +
+        'background:#000;color:#fff;font:15px sans-serif;padding:6px 12px;border-radius:16px;pointer-events:none;white-space:nowrap';
+      (document.body || document.documentElement).appendChild(badgeEl);
+    }
+    badgeEl.textContent = text;
+    badgeEl.style.display = '';
+    clearTimeout(badgeTimer);
+    if (hideAfter) badgeTimer = setTimeout(function () { badgeEl.style.display = 'none'; }, hideAfter);
   }
 
   // ---------- отправка ----------
@@ -173,6 +191,8 @@
     hush();
     clearInterval(timer);
     state = 'dictating';
+    base = null;
+    badge('🎙 Включаю микрофон…');
     V.start();
   }
 
@@ -183,18 +203,20 @@
     if (!norm(text) && !(box && read(box))) {
       state = 'idle';
       V.stage(3);
-      say(stopped ? 'Ничего не расслышал' : 'Диктовка остановлена');
+      badge('Ничего не расслышал', 4000);
+      say('Ничего не расслышал. Нажмите ещё раз');
       return;
     }
     if (!box) { state = 'idle'; V.stage(3); say('Поле ввода не найдено'); return; }
-    if (norm(text)) write(box, norm(text));
+    if (norm(text)) fill(norm(text));
+    badge('Нажмите ещё раз, чтобы отправить', 5000);
     state = 'ready';
     V.stage(3);
     setTimeout(function () { if (state === 'ready') say(read(box)); }, 350);
   }
 
   function press() {
-    if (state === 'dictating') { state = 'stopping'; V.stop(); return; }
+    if (state === 'dictating') { state = 'stopping'; badge('Распознаю…'); V.stop(); return; }
     if (state === 'idle' || state === 'watching') { box = null; dictate(); return; } // следующий запрос в этот же чат
     if (state !== 'ready') return;
     hush();
@@ -205,6 +227,7 @@
     spoken = { texts: new Set(), els: new WeakMap() };
     state = 'watching';
     V.stage(3);
+    badge('Отправлено, жду ответ', 4000);
     submit(box);
     watch();
   }
@@ -213,18 +236,21 @@
     var d = e.detail || {};
     if (d.type === 'press') press();
     else if (d.type === 'text') onText(d.text);
-    else if (d.type === 'error') { say('Ошибка распознавания: ' + d.text); onText(''); }
+    else if (d.type === 'ready') { if (state === 'dictating') badge('🎙 Говорите'); }
+    else if (d.type === 'partial') { if (state === 'dictating' || state === 'stopping') fill(norm(d.text)); }
+    else if (d.type === 'error') { state = 'idle'; V.stage(3); badge('Диктовка не работает: ' + d.text); say('Диктовка не работает'); }
     else if (d.type === 'abort') { state = 'idle'; clearInterval(timer); hush(); }
   });
 
   // страница открыта кнопкой: ждём поле ввода и начинаем диктовку
   if (V.armed()) {
     var tries = 0;
+    badge('voice-chat: ищу поле ввода…');
     var wait = setInterval(function () {
       if (!V.armed()) { clearInterval(wait); return; }
       box = findBox();
       if (box && (document.readyState === 'complete' || tries > 10)) { clearInterval(wait); dictate(); }
-      else if (++tries > 60) { clearInterval(wait); V.stage(0); say('Поле ввода не найдено'); }
+      else if (++tries > 60) { clearInterval(wait); V.stage(0); badge('Поле ввода не найдено', 8000); say('Поле ввода не найдено'); }
     }, 500);
   }
 })();
