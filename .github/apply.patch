@@ -1,0 +1,56 @@
+diff --git a/menu.user.js b/menu.user.js
+index e0ce94b..a4af76a 100644
+--- a/menu.user.js
++++ b/menu.user.js
+@@ -4 +4 @@
+-// @version      1.13.3
++// @version      1.14.0
+@@ -529 +529 @@
+-  function buildDoc() {
++  function buildDoc(roots) {
+@@ -555 +555,3 @@
+-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
++    let lastBlock = null;
++    for (const root of roots || [document.body]) {
++    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+@@ -565 +567 @@
+-    let lastBlock = null, n;
++    let n;
+@@ -574,0 +577 @@
++    }
+@@ -862,0 +866 @@
++    S.ext = null;
+@@ -2019,0 +2024,15 @@
++  // voice-chat отдаёт сюда ответ чата: читаем только его, с перемоткой свайпами и кнопками пульта
++  window.addEventListener('ua-read', e => {
++    const els = e.detail && e.detail.els;
++    if (!cfg.read || !els || !('speechSynthesis' in window)) return;
++    const old = S.ext && S.state !== 'idle' ? S.ext : [];      // ответ ещё читается: дописываем в конец
++    const all = old.concat(Array.from(els)).filter((el, i, a) =>
++      el.isConnected && a.indexOf(el) === i && !a.some(o => o !== el && o.contains(el)));
++    const doc = buildDoc(all), chunks = makeChunks(doc.text);
++    if (!chunks.length) return;
++    e.preventDefault();                                         // приняли: voice-chat сам не озвучивает
++    S.doc = doc; S.chunks = chunks; S.ext = all;
++    if (!old.length) { S.noScrollUntil = 0; speakFrom(0); }
++  });
++  window.addEventListener('ua-read-stop', () => { if (S.state !== 'idle') stopReading(); });
++
+diff --git a/voice-chat.user.js b/voice-chat.user.js
+index 59515b9..c3d0d77 100644
+--- a/voice-chat.user.js
++++ b/voice-chat.user.js
+@@ -4 +4 @@
+-// @version      1.3.0
++// @version      1.5.0
+@@ -44 +44,4 @@
+-  function hush() { try { speechSynthesis.cancel(); } catch (e) {} }
++  function hush() {
++    window.dispatchEvent(new Event('ua-read-stop')); // читалка скрипта menu
++    try { speechSynthesis.cancel(); } catch (e) {}
++  }
+@@ -214 +217,3 @@
+-        say(list.map(function (b) { return /[.!?…:;]$/.test(b.part) ? b.part : b.part + '.'; }).join(' '));
++        // если установлен menu, читает он (свайпы и перемотка); иначе озвучиваем сами
++        var read = new CustomEvent('ua-read', { cancelable: true, detail: { els: list.map(function (b) { return b.el; }) } });
++        if (window.dispatchEvent(read)) say(list.map(function (b) { return /[.!?…:;]$/.test(b.part) ? b.part : b.part + '.'; }).join(' '));
