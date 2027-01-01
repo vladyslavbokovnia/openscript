@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         voice-chat
 // @namespace    https://github.com/vladyslavbokovnia/openscript
-// @version      1.6.0
+// @version      1.6.1
 // @description  Разговор с чатом одной кнопкой пульта: диктовка, прочтение текста, отправка, озвучка ответов
 // @match        *://*/*
 // @run-at       document-idle
@@ -262,8 +262,16 @@
       var a = document.activeElement; // набрано с клавиатуры: отправляем, а не диктуем
       box = a && (a.isContentEditable || a.tagName === 'TEXTAREA') && usable(a) && read(a) ? a : findBox();
       if (!box || !read(box)) { box = null; dictate(); return; }
-      V.stage(2);
-    } else if (state !== 'ready') return;
+      hush(); // сначала читаем набранное, отправит следующее нажатие
+      clearInterval(timer);
+      state = 'ready';
+      V.stage(3);
+      badge('Нажмите ещё раз, чтобы отправить', 5000);
+      var ev = new CustomEvent('ua-read', { cancelable: true, detail: { els: [box] } });
+      if (window.dispatchEvent(ev)) say(read(box)); // menu не взял (или это textarea): читаем сами
+      return;
+    }
+    if (state !== 'ready') return;
     hush();
     box = box && box.isConnected ? box : findBox();
     if (!box || !read(box)) { state = 'idle'; V.stage(3); say('Поле ввода пустое'); return; }
