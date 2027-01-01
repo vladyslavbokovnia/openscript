@@ -1,13 +1,15 @@
 // ==UserScript==
 // @name         voice-chat
 // @namespace    https://github.com/vladyslavbokovnia/openscript
-// @version      1.6.1
+// @version      1.7.0
 // @description  Разговор с чатом одной кнопкой пульта: диктовка, прочтение текста, отправка, озвучка ответов
 // @match        *://*/*
 // @run-at       document-idle
 // @noframes
 // @grant        GM_openInTab
 // @grant        GM_setClipboard
+// @grant        GM_getValue
+// @grant        GM_setValue
 // @updateURL    https://raw.githubusercontent.com/vladyslavbokovnia/openscript/main/voice-chat.user.js
 // @downloadURL  https://raw.githubusercontent.com/vladyslavbokovnia/openscript/main/voice-chat.user.js
 // ==/UserScript==
@@ -153,7 +155,7 @@
         done.add(n);
         while (el && el !== root && INLINE.test(el.tagName)) el = el.parentElement;
         // проверяем сам кусок текста: кнопка или ссылка-источник бывают внутри абзаца
-        if (!el || own.closest(SKIP) || own.closest(NOT_ANSWER) || !visible(own) || el.getBoundingClientRect().width === 1) continue;
+        if (!el || own.closest(SKIP) || own.closest(NOT_ANSWER) || excluded(own) || !visible(own) || el.getBoundingClientRect().width === 1) continue;
         // у Claude основной текст ответа помечен отдельным классом, остальное служебное
         if (root.querySelector(MAIN) && !el.closest(MAIN + ', li, h1, h2, h3, h4, h5, h6, td, th, blockquote')) continue;
         var b = found.get(el);
@@ -166,9 +168,17 @@
     return out.filter(function (b) { return b.text; });
   }
 
+  // только последний ответ: всё, что выше или вне него, не читаем
+  function lastAnswer(list) {
+    var roots = document.querySelectorAll(ANSWERS), root = roots[roots.length - 1];
+    if (!root) return list;
+    while (root.parentElement && root.parentElement.closest(ANSWERS)) root = root.parentElement.closest(ANSWERS);
+    return list.filter(function (b) { return root.contains(b.el); });
+  }
+
   function fresh() {
     var res = [];
-    blocks().forEach(function (b) {
+    lastAnswer(blocks()).forEach(function (b) {
       var t = b.text;
       if (baseline.has(t) || spoken.texts.has(t)) return;
       if ((t.length > 11 && sent.indexOf(t) >= 0) || t === sent ||
@@ -218,15 +228,114 @@
         lastKey = ''; activeAt = now;
         offerDebug(list);
         // если установлен menu, читает он (свайпы и перемотка); иначе озвучиваем сами
-        var read = new CustomEvent('ua-read', { cancelable: true, detail: {
-          els: list.map(function (b) { return b.el; }),
-          nodes: [].concat.apply([], list.map(function (b) { return b.nodes; }))
-        } });
-        if (window.dispatchEvent(read)) say(list.map(function (b) { return /[.!?…:;]$/.test(b.part) ? b.part : b.part + '.'; }).join(' '));
+        readList(list);
+        showPanel();
       }
       if (now - activeAt > 600000) clearInterval(timer); // 10 минут тишины
     }, 700);
   }
+
+  function readList(list) {
+    var ev = new CustomEvent('ua-read', { cancelable: true, detail: {
+      els: list.map(function (b) { return b.el; }),
+      nodes: [].concat.apply([], list.map(function (b) { return b.nodes; }))
+    } });
+    if (window.dispatchEvent(ev)) say(list.map(function (b) { var t = b.part || b.text; return /[.!?…:;]$/.test(t) ? t : t + '.'; }).join(' '));
+  }
+
+  // ---------- выбор места и исключения ----------
+  var KEY = 'skip:' + location.hostname, panel = null, mode = '', picked = null;
+  function rules() { try { return JSON.parse(GM_getValue(KEY, '[]')) || []; } catch (e) { return []; } }
+  var skipRules = rules();
+  function saveRules(r) { skipRules = r; try { GM_setValue(KEY, JSON.stringify(r)); } catch (e) {} }
+  function excluded(el) {
+    return skipRules.some(function (sel) { try { return !!el.closest(sel); } catch (e) { return false; } });
+  }
+  function selectorOf(el) {
+    var tag = el.tagName.toLowerCase(), id = el.getAttribute('data-testid');
+    if (id) return tag + '[data-testid="' + CSS.escape(id) + '"]';
+    var cls = Array.prototype.slice.call(el.classList, 0, 8).map(function (c) { return '.' + CSS.escape(c); }).join('');
+    if (cls) return tag + cls;
+    return el.parentElement && el.parentElement !== document.body ? selectorOf(el.parentElement) + ' > ' + tag : tag;
+  }
+
+  function mark(el) {
+    if (picked) picked.style.outline = '';
+    picked = el;
+    if (el) el.style.outline = '3px solid #f60';
+  }
+
+  function buttons(list) {
+    if (!panel || !panel.isConnected) {
+      panel = document.createElement('div');
+      panel.setAttribute('aria-hidden', 'true'); // не озвучивается как ответ
+      panel.style.cssText = 'position:fixed;right:8px;bottom:120px;z-index:2147483647;display:flex;flex-direction:column;gap:6px;align-items:flex-end';
+      document.body.appendChild(panel);
+    }
+    panel.textContent = '';
+    list.forEach(function (d) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = d[0];
+      b.style.cssText = 'background:#000;color:#fff;border:1px solid #fff;border-radius:18px;padding:8px 14px;font:15px sans-serif';
+      b.onclick = d[1];
+      panel.appendChild(b);
+    });
+  }
+  function showPanel() {
+    mode = '';
+    mark(null);
+    var list = [['▶ Отсюда', function () { mode = 'from'; badge('Коснитесь места, с которого читать'); cancel(); }],
+      ['🚫 Исключить', function () { mode = 'skip'; badge('Коснитесь лишнего блока'); cancel(); }]];
+    if (skipRules.length) list.push(['↺ Вернуть блок', function () {
+      saveRules(skipRules.slice(0, -1));
+      badge('Последнее исключение отменено', 3000);
+      showPanel();
+    }]);
+    list.push(['✕', function () { panel.remove(); }]);
+    buttons(list);
+  }
+  function cancel() { buttons([['Отмена', function () { badge('Отменено', 1500); showPanel(); }]]); }
+
+  function readFrom(target) {
+    var list = lastAnswer(blocks());
+    var i = 0;
+    while (i < list.length && !(list[i].el.contains(target) || target.contains(list[i].el))) i++;
+    if (i === list.length) { badge('Здесь нет текста последнего ответа', 3000); return; }
+    hush();
+    showPanel();
+    badge('▶ Читаю отсюда', 2000);
+    readList(list.slice(i));
+  }
+
+  function confirmSkip(el) {
+    mark(el);
+    badge('Исключить выделенное?');
+    var list = [['🚫 Да', function () {
+      var sel = selectorOf(picked);
+      mark(null);
+      // такое правило не должно съедать сам ответ
+      var main = document.querySelector(MAIN);
+      if (main && main.closest(sel)) { badge('Это сам ответ, не исключаю', 3000); showPanel(); return; }
+      hush();
+      saveRules(skipRules.concat(sel));
+      badge('Исключено, запомнил для этого сайта', 3000);
+      showPanel();
+    }]];
+    var up = el.parentElement;
+    if (up && up !== document.body && !up.matches(ANSWERS)) list.push(['⬆ Шире', function () { confirmSkip(up); }]);
+    list.push(['Отмена', function () { badge('Отменено', 1500); showPanel(); }]);
+    buttons(list);
+  }
+
+  window.addEventListener('click', function (e) {
+    if (!mode || (panel && panel.contains(e.target))) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var m = mode;
+    mode = '';
+    if (m === 'from') readFrom(e.target); else confirmSkip(e.target);
+  }, true);
 
   // ---------- кнопка ----------
   function dictate() {
