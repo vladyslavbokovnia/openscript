@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         menu
 // @namespace    https://github.com/vladyslavbokovnia/openscript
-// @version      1.15.0
+// @version      1.15.1
 // @description  Озвучка страницы (тап по тексту, ссылке или кнопке — старт, тап во время озвучки — стоп, перемотка свайпами влево/вправо, подсветка, плавная прокрутка), управление геймпадом и медиа-кнопками, чтение поля ввода (геймпад / телефон вертикально) и круговое меню на долгое нажатие по ссылке или кнопке, открывающей страницу: открыть в этой же вкладке или в новой (в том числе в выбранном профиле); тёмная тема включается сама на светлых сайтах (в браузере универсального приложения); перевод страницы на русский, если она не на русском; видео не запускается само (автозапуск, видео-анимации, YouTube) и не грузится, пока вы не нажали на плеер
 // @license      MIT
 // @match        *://*/*
@@ -2176,9 +2176,10 @@ const run = function () {
   var MAIN = '.font-claude-response-body';
   var INLINE = /^(A|SPAN|B|I|EM|STRONG|CODE|SUP|SUB|MARK|U|S|SMALL|BR|FONT)$/;
 
-  function blocks() {
+  function blocks(all) {
     var roots = Array.prototype.slice.call(document.querySelectorAll(ANSWERS));
     // на известных чатах читаем только ответы; всю страницу берём, лишь если разметка сайта не найдена долго
+    if (all) roots = [document.body];
     if (!roots.length && (!KNOWN_CHATS.test(location.hostname) || Date.now() - sentAt > 45000)) roots = [document.body];
     var out = [], found = new Map(), done = new Set();
     roots.forEach(function (root) {
@@ -2205,9 +2206,21 @@ const run = function () {
   // только последний ответ: всё, что выше или вне него, не читаем
   function lastAnswer(list) {
     var roots = document.querySelectorAll(ANSWERS), root = roots[roots.length - 1];
-    if (!root) return list;
+    if (!root) return afterQuestion(list);
     while (root.parentElement && root.parentElement.closest(ANSWERS)) root = root.parentElement.closest(ANSWERS);
     return list.filter(function (b) { return root.contains(b.el); });
+  }
+
+  // разметка ответов не узнана: читаем только то, что идёт после отправленного вопроса, а не весь чат
+  function afterQuestion(list) {
+    var head = sent.slice(0, 40), last = null, n;
+    if (!head) return list;
+    var w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+    while ((n = w.nextNode())) {
+      if (n !== box && !(box && box.contains(n)) && !n.closest('[data-vc]') && norm(n.textContent).indexOf(head) >= 0) last = n;
+    }
+    if (!last) return list;
+    return list.filter(function (b) { var p = last.compareDocumentPosition(b.el); return (p & 4) && !(p & 16); });
   }
 
   function fresh() {
@@ -2425,7 +2438,8 @@ const run = function () {
     if (!box || !read(box)) { state = 'idle'; V.stage(3); say('Поле ввода пустое'); return; }
     sent = read(box);
     sentAt = Date.now();
-    baseline = new Set(blocks().map(function (b) { return b.text; }));
+    // помним весь текст страницы: если разметка ответов не узнана, старая переписка не считается новой
+    baseline = new Set(blocks(true).concat(blocks()).map(function (b) { return b.text; }));
     spoken = { texts: new Set(), els: new WeakMap() };
     state = 'watching';
     V.stage(3);
