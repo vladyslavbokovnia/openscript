@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         menu
 // @namespace    https://github.com/vladyslavbokovnia/openscript
-// @version      1.15.1
+// @version      1.15.2
 // @description  Озвучка страницы (тап по тексту, ссылке или кнопке — старт, тап во время озвучки — стоп, перемотка свайпами влево/вправо, подсветка, плавная прокрутка), управление геймпадом и медиа-кнопками, чтение поля ввода (геймпад / телефон вертикально) и круговое меню на долгое нажатие по ссылке или кнопке, открывающей страницу: открыть в этой же вкладке или в новой (в том числе в выбранном профиле); тёмная тема включается сама на светлых сайтах (в браузере универсального приложения); перевод страницы на русский, если она не на русском; видео не запускается само (автозапуск, видео-анимации, YouTube) и не грузится, пока вы не нажали на плеер
 // @license      MIT
 // @match        *://*/*
@@ -2319,7 +2319,7 @@ const run = function () {
       panel = document.createElement('div');
       panel.setAttribute('data-vc', '');
       panel.setAttribute('aria-hidden', 'true'); // не озвучивается как ответ
-      panel.style.cssText = 'position:fixed;right:8px;bottom:120px;z-index:2147483647;display:flex;flex-direction:column;gap:6px;align-items:flex-end';
+      panel.style.cssText = 'position:fixed;right:0;bottom:120px;z-index:2147483647;display:flex;flex-direction:row-reverse;gap:1vmin';
       document.body.appendChild(panel);
     }
     panel.textContent = '';
@@ -2327,26 +2327,29 @@ const run = function () {
       var b = document.createElement('button');
       b.type = 'button';
       b.textContent = d[0];
-      b.style.cssText = 'background:#000;color:#fff;border:1px solid #fff;border-radius:18px;padding:8px 14px;font:15px sans-serif';
+      b.setAttribute('aria-label', d[2] || d[0]);
+      b.style.cssText = 'width:9vmin;height:9vmin;min-width:0;padding:0;background:#000;color:#fff;opacity:.6;border:1px solid #fff;border-radius:50%;font:4.5vmin/1 sans-serif';
       b.onclick = d[1];
       panel.appendChild(b);
     });
   }
-  function showPanel() {
+  // свёрнута в один маленький кружок у края; по нажатию раскрывается в ряд значков
+  function showPanel(open) {
     mode = '';
     pick(false);
     mark(null);
-    var list = [['▶ Отсюда', function () { mode = 'from'; pick(true); badge('Коснитесь места, с которого читать'); cancel(); }],
-      ['🚫 Исключить', function () { mode = 'skip'; pick(true); badge('Коснитесь лишнего блока'); cancel(); }]];
-    if (skipRules.length) list.push(['↺ Вернуть блок', function () {
+    if (open !== true) { buttons([['☰', function () { showPanel(true); }, 'Кнопки чтения']]); return; }
+    var list = [['✕', function () { showPanel(); }, 'Свернуть'],
+      ['▶', function () { mode = 'from'; pick(true); badge('Коснитесь места, с которого читать'); cancel(); }, 'Читать отсюда'],
+      ['🚫', function () { mode = 'skip'; pick(true); badge('Коснитесь лишнего блока'); cancel(); }, 'Исключить блок']];
+    if (skipRules.length) list.push(['↺', function () {
       saveRules(skipRules.slice(0, -1));
       badge('Последнее исключение отменено', 3000);
       showPanel();
-    }]);
-    list.push(['✕', function () { panel.remove(); }]);
+    }, 'Вернуть блок']);
     buttons(list);
   }
-  function cancel() { buttons([['Отмена', function () { badge('Отменено', 1500); showPanel(); }]]); }
+  function cancel() { buttons([['✕', function () { badge('Отменено', 1500); showPanel(); }, 'Отмена']]); }
 
   function readFrom(target) {
     var list = lastAnswer(blocks());
@@ -2362,7 +2365,7 @@ const run = function () {
   function confirmSkip(el) {
     mark(el);
     badge('Исключить выделенное?');
-    var list = [['🚫 Да', function () {
+    var list = [['✓', function () {
       var sel = selectorOf(picked);
       mark(null);
       // такое правило не должно съедать сам ответ
@@ -2372,10 +2375,10 @@ const run = function () {
       saveRules(skipRules.concat(sel));
       badge('Исключено, запомнил для этого сайта', 3000);
       showPanel();
-    }]];
+    }, 'Да, исключить']];
     var up = el.parentElement;
-    if (up && up !== document.body && !up.matches(ANSWERS)) list.push(['⬆ Шире', function () { confirmSkip(up); }]);
-    list.push(['Отмена', function () { badge('Отменено', 1500); showPanel(); }]);
+    if (up && up !== document.body && !up.matches(ANSWERS)) list.push(['⬆', function () { confirmSkip(up); }, 'Шире']);
+    list.push(['✕', function () { badge('Отменено', 1500); showPanel(); }, 'Отмена']);
     buttons(list);
   }
 
